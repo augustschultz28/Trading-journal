@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, useId } from 
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, BarChart, Bar, ReferenceLine, ScatterChart, Scatter, Cell,
-  Area, ComposedChart, ErrorBar, Customized
+  Area, ComposedChart, ErrorBar, Customized, Legend
 } from "recharts";
 import { Plus, Trash2, Pencil, X, TrendingUp, TrendingDown, RotateCcw, Settings2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, ArrowLeft, Upload, Download, Sun, Moon } from "lucide-react";
 import Papa from "papaparse";
@@ -1106,7 +1106,7 @@ export default function TradingJournal() {
   const [accounts, setAccounts] = useState([]);
   const [notes, setNotes] = useState([]);
 
-  const [view, setView] = useState("home"); // home | calendar | accounts | log | timeline | optimizer
+  const [view, setView] = useState("home"); // home | calendar | accounts | log | timeline | optimizer | simulator
   const [selectedEntity, setSelectedEntity] = useState(null); // { type: 'strategy'|'market', key } | null
   const [showForm, setShowForm] = useState(false);
   const [showBulkForm, setShowBulkForm] = useState(false);
@@ -1188,6 +1188,26 @@ export default function TradingJournal() {
   // only that trade's own strategy page counts the copy.
   // Attach signal data to the matched trades, and to any copies of them in
   // other strategies (a copy has the same entry, so the same signal).
+  const renameStrategy = (oldName, rawNew) => {
+    const next = (rawNew || "").trim();
+    if (!next || next === oldName) return false;
+    const exists = trades.some((t) => t.strategy === next);
+    if (exists && !window.confirm(`"${next}" already exists. Merge "${oldName}" into it? All their trades will be combined.`)) return false;
+    setTrades((prev) => prev.map((t) => (t.strategy === oldName ? { ...t, strategy: next } : t)));
+    setNotes((prev) => prev.map((n) => {
+      const swap = (l) => (l.type === "strategy" && l.key === oldName ? { ...l, key: next } : l);
+      let out = n;
+      if (Array.isArray(n.links)) {
+        const seen = new Set();
+        out = { ...n, links: n.links.map(swap).filter((l) => { const k = `${l.type}|${l.key}`; if (seen.has(k)) return false; seen.add(k); return true; }) };
+      }
+      if (n.entityType === "strategy" && n.entityKey === oldName) out = { ...out, entityKey: next };
+      return out;
+    }));
+    setSelectedEntity((s) => (s && s.type === "strategy" && s.key === oldName ? { ...s, key: next } : s));
+    return true;
+  };
+
   const applySignalData = (byId) => {
     setTrades((prev) => prev.map((t) => {
       if (byId.has(t.id)) { return { ...t, adv: byId.get(t.id) }; }
@@ -1989,6 +2009,7 @@ export default function TradingJournal() {
           ["log", "Trade Log"],
           ["timeline", "Timeline"],
           ["optimizer", "Optimizer"],
+          ["simulator", "Simulator"],
         ].map(([key, label]) => (
           <button key={key} className={`fj-tab ${view === key ? "active" : ""}`} onClick={() => setView(key)}>
             {label}
@@ -2014,6 +2035,7 @@ export default function TradingJournal() {
             onDelete={handleDelete}
             onBulkUpdate={handleBulkUpdate}
             onBulkCopy={handleBulkCopy}
+            onRename={renameStrategy}
           />
         ) : (
           <HomeView
@@ -2048,6 +2070,9 @@ export default function TradingJournal() {
       )}
       {view === "optimizer" && (
         <OptimizerView trades={trades} strategies={strategies} accounts={accounts} />
+      )}
+      {view === "simulator" && (
+        <SimulatorView trades={trades} strategies={strategies} settings={settings} />
       )}
 
       {showForm && (
@@ -3425,6 +3450,517 @@ function TradeLogView({ trades, strategies, accounts, settings, onEdit, onDelete
         onReset={resetFilters}
       />
       <TradeLog trades={filtered} strategies={strategies} accounts={accounts} onEdit={onEdit} onDelete={onDelete} onBulkUpdate={onBulkUpdate} onBulkCopy={onBulkCopy} />
+    </div>
+  );
+}
+
+// ---------- prop firm simulator ----------
+//
+// Replays your strategy's real trading days against a prop firm's rules,
+// thousands of times, each time drawing random days from your history. It
+// answers: how often does this account pass, how often does it reach a
+// payout, and how much does it pay on average, at a given contract size.
+// Rule values are Lucid's published numbers (checked Oct 2026) and every one
+// of them can be edited on the page, since firms change them.
+
+const LUCID_TABLE = {
+  sizes: [25000, 50000, 100000, 150000],
+  target: [1250, 3000, 6000, 9000],
+  dd: [1000, 2000, 3000, 4500],
+  dll: [600, 1200, 1800, 2700],
+  maxMini: [2, 4, 6, 10],
+  fee: { flex: [89, 146, 293, 407], pro: [123, 192, 307, 410], direct: [329, 515, 700, 836] },
+  flexDay: [100, 150, 200, 250],
+  maxFirst: [1000, 2000, 2500, 3000],
+  proLater: [1500, 2500, 3000, 3500],
+  proGoal: [250, 500, 750, 1000],
+  dirDD: [1000, 2000, 3500, 5000],
+  dirDLL: [0, 1200, 2100, 3000],
+  dirGoal1: [1500, 3000, 6000, 9000],
+  dirGoalN: [1250, 2500, 3500, 4500],
+};
+
+const LUCID_PROGRAMS = { flex: "LucidFlex", pro: "LucidPro", direct: "LucidDirect (no evaluation)" };
+
+function lucidRules(program, size) {
+  const T = LUCID_TABLE;
+  const i = Math.max(0, T.sizes.indexOf(size));
+  const base = {
+    start: size, maxMini: T.maxMini[i], maxMicro: T.maxMini[i] * 10, lockOff: 100,
+    split: 90, maxPayouts: 5, minReq: 500, fee: T.fee[program][i],
+  };
+  if (program === "flex") {
+    return { ...base, evalOn: 1, target: T.target[i], drawdown: T.dd[i], dll: T.dll[i], minDays: 3, consistency: 40,
+      payKind: "flex", cycleDays: 5, minDayProfit: T.flexDay[i], profitShare: 50, maxReqFirst: T.maxFirst[i], maxReqLater: T.maxFirst[i],
+      cycleGoal1: 0, cycleGoalN: 0, bestDayPct: 0, bufferAbove: 0, lockOnPayout: 1 };
+  }
+  if (program === "pro") {
+    return { ...base, evalOn: 1, target: T.target[i], drawdown: T.dd[i], dll: T.dll[i], minDays: 1, consistency: 0,
+      payKind: "pro", cycleDays: 0, minDayProfit: 0, profitShare: 0, maxReqFirst: T.maxFirst[i], maxReqLater: T.proLater[i],
+      cycleGoal1: T.proGoal[i], cycleGoalN: T.proGoal[i], bestDayPct: 40, bufferAbove: T.dd[i] + 100, lockOnPayout: 0 };
+  }
+  return { ...base, evalOn: 0, target: 0, drawdown: T.dirDD[i], dll: T.dirDLL[i], minDays: 0, consistency: 0,
+    payKind: "direct", cycleDays: 0, minDayProfit: 0, profitShare: 0, maxReqFirst: T.maxFirst[i], maxReqLater: T.maxFirst[i],
+    cycleGoal1: T.dirGoal1[i], cycleGoalN: T.dirGoalN[i], bestDayPct: 20, bufferAbove: 0, lockOnPayout: 0 };
+}
+
+const SIM_RULE_FIELDS = [
+  ["start", "Starting balance ($)", "evalOn"],
+  ["target", "Profit target ($)", "eval"],
+  ["drawdown", "Max drawdown ($)"],
+  ["lockOff", "Drawdown stops trailing at start + ($)"],
+  ["dll", "Daily loss limit ($, 0 = none)"],
+  ["minDays", "Minimum days to pass", "eval"],
+  ["consistency", "Best day limit to pass (% of profit, 0 = none)", "eval"],
+  ["maxMini", "Max contracts (minis)"],
+  ["maxMicro", "Max contracts (micros)"],
+  ["fee", "Account price ($)"],
+  ["minReq", "Smallest payout ($)"],
+  ["maxReqFirst", "Largest 1st payout ($)"],
+  ["maxReqLater", "Largest later payouts ($)"],
+  ["split", "Your share of payouts (%)"],
+  ["maxPayouts", "Payouts available per account"],
+  ["cycleDays", "Winning days needed per payout"],
+  ["minDayProfit", "Smallest profit that counts as a winning day ($)"],
+  ["cycleGoal1", "Profit needed for 1st payout ($)"],
+  ["cycleGoalN", "Profit needed for later payouts ($)"],
+  ["bestDayPct", "Best day limit per payout (% of cycle profit, 0 = none)"],
+  ["profitShare", "Max request as % of profit (0 = not used)"],
+  ["bufferAbove", "Balance to keep above start when requesting ($)"],
+];
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// One run of N accounts. `days.vals` holds each trade's net dollars per single
+// contract (fees already taken out), grouped into trading days by `days.starts`.
+function simulateProp(R, days, o) {
+  const nDays = days.starts.length - 1;
+  const total = o.evalDays + o.fundDays;
+  const rnd = mulberry32(o.seed);
+  const passedAt = new Float64Array(total + 2), paidAt = new Float64Array(total + 2), bustAt = new Float64Array(total + 2);
+  const pays = new Float64Array(o.N);
+  const passDays = [];
+  let pass = 0, bustEval = 0, bustFund = 0, timeoutEval = 0, firstPay = 0, maxPaid = 0, bustAfterPay = 0;
+
+  for (let i = 0; i < o.N; i++) {
+    let bal = R.start, peak = R.start, floor = R.start - R.drawdown;
+    let phase = R.evalOn ? 0 : 1;
+    let step = 0, evalD = 0, fundD = 0, g = 0, bestEval = 0;
+    let cycProfit = 0, cycBest = 0, cycWin = 0, payouts = 0, tot = 0;
+    for (;;) {
+      if (phase === 0 && evalD >= o.evalDays) { timeoutEval++; break; }
+      if (phase === 1 && (fundD >= o.fundDays || payouts >= R.maxPayouts)) break;
+      g++;
+      const di = Math.floor(rnd() * nDays);
+      let dayPnl = 0, busted = false;
+      for (let j = days.starts[di]; j < days.starts[di + 1]; j++) {
+        if (R.dll > 0 && dayPnl <= -R.dll) break;
+        if (o.dailyStop > 0 && dayPnl >= o.dailyStop) break;
+        let n = o.ladder[step < o.ladder.length ? step : o.ladder.length - 1];
+        if (o.extraX > 0) { const cush = bal - floor; if (cush > 0) n += Math.floor(cush / o.extraX) * o.extraN; }
+        const cap = o.unitMicro ? R.maxMicro : R.maxMini;
+        if (n > cap) n = cap;
+        if (n < 1) n = 1;
+        const p = days.vals[j] * n;
+        bal += p; dayPnl += p;
+        if (p > 0) step = 0; else if (p < 0) step++;
+        if (bal <= floor) { busted = true; break; }
+      }
+      if (busted) {
+        bustAt[g]++;
+        if (phase === 0) bustEval++; else { bustFund++; if (payouts > 0) bustAfterPay++; }
+        break;
+      }
+      if (bal > peak) peak = bal;
+      const nf = Math.min(peak - R.drawdown, R.start + R.lockOff);
+      if (nf > floor) floor = nf;
+
+      if (phase === 0) {
+        evalD++;
+        if (dayPnl > bestEval) bestEval = dayPnl;
+        const prof = bal - R.start;
+        if (prof >= R.target && evalD >= R.minDays && (R.consistency <= 0 || bestEval <= (R.consistency / 100) * prof)) {
+          pass++; passedAt[g]++; passDays.push(g);
+          phase = 1; bal = R.start; peak = R.start; floor = R.start - R.drawdown; step = 0;
+          cycProfit = 0; cycBest = 0; cycWin = 0;
+        }
+      } else {
+        fundD++;
+        cycProfit += dayPnl;
+        if (dayPnl > cycBest) cycBest = dayPnl;
+        if (dayPnl > 0 && dayPnl >= R.minDayProfit) cycWin++;
+        const mr = payouts === 0 ? R.maxReqFirst : R.maxReqLater;
+        let elig = false, reqMax = 0;
+        if (R.payKind === "flex") {
+          elig = cycWin >= R.cycleDays && bal > R.start;
+          reqMax = Math.min((R.profitShare / 100) * (bal - R.start), mr);
+        } else {
+          const goal = payouts === 0 ? R.cycleGoal1 : R.cycleGoalN;
+          elig = cycProfit >= goal && (R.bestDayPct <= 0 || cycBest <= (R.bestDayPct / 100) * cycProfit);
+          reqMax = Math.min(R.payKind === "pro" ? bal - (R.start + R.bufferAbove) : bal - R.start, mr);
+        }
+        if (elig) {
+          const lockedFloor = R.lockOnPayout ? Math.max(floor, R.start + R.lockOff) : floor;
+          const req = Math.min(reqMax, bal - lockedFloor - o.cushion);
+          if (req >= R.minReq) {
+            bal -= req; floor = lockedFloor; tot += req * (R.split / 100); payouts++;
+            cycProfit = 0; cycBest = 0; cycWin = 0;
+            if (payouts === 1) { firstPay++; paidAt[g]++; }
+            if (payouts >= R.maxPayouts) maxPaid++;
+          }
+        }
+      }
+    }
+    pays[i] = tot;
+  }
+
+  const series = [];
+  let a = 0, b = 0, c = 0;
+  for (let d = 0; d <= total; d++) {
+    a += passedAt[d]; b += paidAt[d]; c += bustAt[d];
+    series.push({ day: d, passed: (a / o.N) * 100, paid: (b / o.N) * 100, busted: (c / o.N) * 100 });
+  }
+  passDays.sort((x, y) => x - y);
+  const avgPay = pays.reduce((s, v) => s + v, 0) / o.N;
+  return {
+    N: o.N, pass: pass / o.N, bustEval: bustEval / o.N, bustFund: bustFund / o.N, timeoutEval: timeoutEval / o.N,
+    firstPay: firstPay / o.N, maxPaid: maxPaid / o.N, bustAfterPay: bustAfterPay / o.N,
+    avgPay, ev: avgPay - R.fee, medianPassDay: passDays.length ? passDays[Math.floor(passDays.length / 2)] : null,
+    series, pays: Array.from(pays),
+  };
+}
+
+function parseLadder(text) {
+  const out = String(text).split(/[\s,/]+/).map((x) => parseInt(x, 10)).filter((x) => Number.isFinite(x) && x > 0);
+  return out.length ? out : [1];
+}
+
+function SimulatorView({ trades, strategies, settings }) {
+  const [strategy, setStrategy] = useState(strategies[0] || "");
+  const [program, setProgram] = useState("flex");
+  const [size, setSize] = useState(25000);
+  const [rules, setRules] = useState(() => lucidRules("flex", 25000));
+  const [unit, setUnit] = useState("micro");
+  const [ladderText, setLadderText] = useState("1");
+  const [extraN, setExtraN] = useState(1);
+  const [extraX, setExtraX] = useState(0);
+  const [dailyStop, setDailyStop] = useState(0);
+  const [cushion, setCushion] = useState(0);
+  const [fee, setFee] = useState(0.35);
+  const [evalDays, setEvalDays] = useState(60);
+  const [fundDays, setFundDays] = useState(120);
+  const [trials, setTrials] = useState(2000);
+  const [seed, setSeed] = useState(12345);
+  const [sweepMetric, setSweepMetric] = useState("odds");
+  const [result, setResult] = useState(null);
+  const [running, setRunning] = useState(false);
+  const [showRules, setShowRules] = useState(false);
+
+  useEffect(() => { if (!strategy && strategies[0]) setStrategy(strategies[0]); }, [strategies, strategy]);
+  useEffect(() => { setRules(lucidRules(program, size)); }, [program, size]);
+
+  const ladder = useMemo(() => parseLadder(ladderText), [ladderText]);
+  const unitMicro = unit === "micro";
+
+  const stratTrades = useMemo(() => trades.filter((t) => t.strategy === strategy), [trades, strategy]);
+  const days = useMemo(() => {
+    const byDay = new Map();
+    [...stratTrades].sort((a, b) => `${a.date} ${a.time || ""}`.localeCompare(`${b.date} ${b.time || ""}`)).forEach((t) => {
+      const gross = (t.pnl + (Number(t.fees) || 0)) / (t.contracts || 1);
+      const journalMicro = settings[t.market]?.category === "micro";
+      const perMini = journalMicro ? gross * 10 : gross;
+      const e = (unitMicro ? perMini / 10 : perMini) - (Number(fee) || 0);
+      if (!byDay.has(t.date)) byDay.set(t.date, []);
+      byDay.get(t.date).push(e);
+    });
+    const starts = [0], vals = [];
+    byDay.forEach((arr) => { arr.forEach((v) => vals.push(v)); starts.push(vals.length); });
+    return { starts, vals: Float64Array.from(vals), nDays: byDay.size, nTrades: vals.length };
+  }, [stratTrades, settings, unitMicro, fee]);
+
+  const marketsUsed = useMemo(() => Array.from(new Set(stratTrades.map((t) => t.market))).filter(Boolean), [stratTrades]);
+  const num = (v) => Number(v) || 0;
+  const setRule = (k, v) => setRules((r) => ({ ...r, [k]: v === "" ? "" : Number(v) }));
+  const R = useMemo(() => {
+    const out = {};
+    Object.keys(rules).forEach((k) => { out[k] = num(rules[k]); });
+    out.payKind = rules.payKind;
+    return out;
+  }, [rules]);
+
+  const onUnit = (u) => { setUnit(u); setFee(u === "micro" ? 0.35 : 3.5); };
+
+  const run = () => {
+    if (days.nDays === 0) return;
+    setRunning(true);
+    setTimeout(() => {
+      const cap = unitMicro ? R.maxMicro : R.maxMini;
+      const top = Math.max(...ladder);
+      const kMax = Math.max(1, Math.min(12, Math.floor(cap / top)));
+      const common = { seed, evalDays: Math.max(1, num(evalDays)), fundDays: Math.max(1, num(fundDays)), dailyStop: num(dailyStop), extraN: num(extraN), extraX: num(extraX), cushion: num(cushion), unitMicro };
+      const main = simulateProp(R, days, { ...common, N: num(trials), ladder });
+      const sweep = [];
+      for (let k = 1; k <= kMax; k++) {
+        const lad = ladder.map((x) => x * k);
+        const r = simulateProp(R, days, { ...common, N: Math.min(num(trials), 1000), ladder: lad });
+        sweep.push({ name: lad.join("/"), k, pass: r.pass * 100, paid: r.firstPay * 100, bust: (r.bustEval + r.bustFund) * 100, ev: r.ev, avg: r.avgPay });
+      }
+      setResult({ main, sweep, label: strategy, program, size, ladder: ladder.join("/"), evalOn: !!R.evalOn, fee: R.fee, daysUsed: days.nDays, capped: top * kMax < top * 12 && kMax < 12 });
+      setRunning(false);
+    }, 30);
+  };
+
+  const pct1 = (v) => `${(v * 100).toFixed(1)}%`;
+  const evalOn = !!R.evalOn;
+  const m = result?.main;
+  const bucketEdges = [0, 500, 1000, 2000, 3000, 5000, 8000];
+  const payHist = useMemo(() => {
+    if (!m) return [];
+    const labels = ["$0", "Under $500", "$500–1k", "$1–2k", "$2–3k", "$3–5k", "$5–8k", "$8k+"];
+    const counts = new Array(labels.length).fill(0);
+    m.pays.forEach((v) => {
+      let idx = 0;
+      if (v > 0) { idx = 1; for (let i = 1; i < bucketEdges.length; i++) if (v > bucketEdges[i]) idx = i + 1; }
+      counts[Math.min(idx, labels.length - 1)]++;
+    });
+    return labels.map((name, i) => ({ name, pct: (counts[i] / m.N) * 100 }));
+  }, [m]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const Tile = ({ label, value, sub, tone }) => (
+    <div style={{ background: "var(--panel-alt)", borderRadius: 10, padding: "12px 14px" }}>
+      <div className="fj-sub" style={{ marginTop: 0 }}>{label}</div>
+      <div style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.01em", color: tone === "good" ? "var(--profit)" : tone === "bad" ? "var(--loss)" : "var(--text-bright)" }}>{value}</div>
+      {sub && <div className="fj-sub" style={{ marginTop: 0 }}>{sub}</div>}
+    </div>
+  );
+
+  const tipPct = (v) => `${Number(v).toFixed(1)}%`;
+  const lineProps = { dot: false, strokeWidth: 2.25, isAnimationActive: false };
+
+  return (
+    <div style={{ display: "grid", gap: 18 }}>
+      <div className="fj-panel">
+        <p className="fj-panel-title">Prop firm simulator</p>
+        <div className="fj-sub" style={{ marginBottom: 14, maxWidth: 780 }}>
+          Replays random trading days from a strategy's real history against an account's rules, thousands of times, to estimate how often it passes and what it pays. It is only as good as the history behind it, and every rule below can be edited because firms change them.
+        </div>
+
+        <div className="fj-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))" }}>
+          <div className="fj-form-field">
+            <label>Strategy</label>
+            <select className="fj-select" value={strategy} onChange={(e) => setStrategy(e.target.value)}>
+              <option value="">Select…</option>
+              {strategies.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div className="fj-form-field">
+            <label>Firm and plan</label>
+            <select className="fj-select" value={program} onChange={(e) => setProgram(e.target.value)}>
+              {Object.entries(LUCID_PROGRAMS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </div>
+          <div className="fj-form-field">
+            <label>Account size</label>
+            <select className="fj-select" value={size} onChange={(e) => setSize(Number(e.target.value))}>
+              {LUCID_TABLE.sizes.map((s) => <option key={s} value={s}>${s.toLocaleString()}</option>)}
+            </select>
+          </div>
+          <div className="fj-form-field">
+            <label>Contract type</label>
+            <select className="fj-select" value={unit} onChange={(e) => onUnit(e.target.value)}>
+              <option value="micro">Micros (1/10 of a mini)</option>
+              <option value="mini">Minis</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="fj-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))" }}>
+          <div className="fj-form-field">
+            <label>Contract steps (up one step after each loss, back to the first after a win)</label>
+            <input className="fj-input" value={ladderText} onChange={(e) => setLadderText(e.target.value)} placeholder="1/2/4" />
+            <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
+              {["1", "2", "1/2/2", "1/2/4", "2/4/8", "3/6/12"].map((p) => (
+                <button key={p} type="button" className={`fj-pill ${ladderText === p ? "active" : ""}`} onClick={() => setLadderText(p)}>{p === "1" || p === "2" ? `Flat ${p}` : p}</button>
+              ))}
+            </div>
+          </div>
+          <div className="fj-form-field">
+            <label>Add contracts as cushion grows</label>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input type="number" min="0" className="fj-input" style={{ width: 70 }} value={extraN} onChange={(e) => setExtraN(e.target.value)} />
+              <span className="fj-sub" style={{ margin: 0 }}>per $</span>
+              <input type="number" min="0" step="500" className="fj-input" value={extraX} onChange={(e) => setExtraX(e.target.value)} />
+            </div>
+            <div className="fj-sub">Cushion is balance above the drawdown floor. $0 turns it off.</div>
+          </div>
+          <div className="fj-form-field">
+            <label>Stop for the day after +$</label>
+            <input type="number" min="0" step="50" className="fj-input" value={dailyStop} onChange={(e) => setDailyStop(e.target.value)} />
+            <div className="fj-sub">0 = keep trading. Helps with best-day limits.</div>
+          </div>
+          <div className="fj-form-field">
+            <label>Leave this much above the floor after a payout ($)</label>
+            <input type="number" min="0" step="100" className="fj-input" value={cushion} onChange={(e) => setCushion(e.target.value)} />
+          </div>
+        </div>
+
+        <div className="fj-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
+          <div className="fj-form-field">
+            <label>Fees per contract ($ round trip)</label>
+            <input type="number" min="0" step="0.05" className="fj-input" value={fee} onChange={(e) => setFee(e.target.value)} />
+          </div>
+          {evalOn && (
+            <div className="fj-form-field">
+              <label>Days allowed to pass</label>
+              <input type="number" min="1" className="fj-input" value={evalDays} onChange={(e) => setEvalDays(e.target.value)} />
+            </div>
+          )}
+          <div className="fj-form-field">
+            <label>Days to trade once funded</label>
+            <input type="number" min="1" className="fj-input" value={fundDays} onChange={(e) => setFundDays(e.target.value)} />
+          </div>
+          <div className="fj-form-field">
+            <label>Simulated accounts</label>
+            <select className="fj-select" value={trials} onChange={(e) => setTrials(Number(e.target.value))}>
+              {[1000, 2000, 5000, 10000].map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
+            </select>
+          </div>
+        </div>
+
+        <details open={showRules} onToggle={(e) => setShowRules(e.currentTarget.open)} style={{ marginBottom: 14 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 600, color: "var(--text-bright)", fontSize: 14 }}>{LUCID_PROGRAMS[program]} ${size.toLocaleString()} rules (editable)</summary>
+          <div className="fj-form-row" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", marginTop: 12 }}>
+            {SIM_RULE_FIELDS.filter(([, , grp]) => !(grp === "eval" && !evalOn) && !(grp === "evalOn")).map(([k, label]) => (
+              <div className="fj-form-field" key={k}>
+                <label>{label}</label>
+                <input type="number" className="fj-input" value={rules[k]} onChange={(e) => setRule(k, e.target.value)} />
+              </div>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button className="fj-btn" onClick={() => setRules(lucidRules(program, size))}><RotateCcw size={14} /> Reset to Lucid defaults</button>
+            <span className="fj-sub" style={{ margin: 0 }}>
+              Taken from published summaries of Lucid's rules (Oct 2026). Daily loss limits pause trading for the day. Drawdown is checked after every trade and trails the best end-of-day balance.
+            </span>
+          </div>
+        </details>
+
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <button className="fj-btn primary" onClick={run} disabled={running || days.nDays === 0} style={running || days.nDays === 0 ? { opacity: 0.6 } : undefined}>
+            {running ? "Running…" : "Run simulation"}
+          </button>
+          <button className="fj-btn" onClick={() => setSeed(Math.floor(Math.random() * 1e9))} title="Draw a different set of random days">Re-roll</button>
+          <span className="fj-sub" style={{ margin: 0 }}>
+            {strategy ? `${days.nDays} trading day${days.nDays === 1 ? "" : "s"} and ${days.nTrades} trades in ${strategy}` : "Pick a strategy"}
+            {marketsUsed.length > 1 ? `, across ${marketsUsed.join(" and ")}` : ""}
+          </span>
+        </div>
+        {strategy && days.nDays > 0 && days.nDays < 20 && (
+          <div className="fj-loss" style={{ fontSize: 13, marginTop: 10 }}>Only {days.nDays} days of history. Results will swing a lot and mostly reflect those few days.</div>
+        )}
+      </div>
+
+      {m && (
+        <>
+          <div className="fj-panel">
+            <p className="fj-panel-title" style={{ marginBottom: 4 }}>{result.label} on {LUCID_PROGRAMS[result.program]} ${result.size.toLocaleString()}, contracts {result.ladder}</p>
+            <div className="fj-sub" style={{ marginBottom: 12 }}>{m.N.toLocaleString()} simulated accounts, drawing from {result.daysUsed} real trading days.</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10 }}>
+              {result.evalOn && <Tile label="Pass the evaluation" value={pct1(m.pass)} tone={m.pass >= 0.5 ? "good" : "bad"} sub={m.medianPassDay ? `median ${m.medianPassDay} days` : "none passed"} />}
+              <Tile label="Reach a first payout" value={pct1(m.firstPay)} tone={m.firstPay >= 0.4 ? "good" : "bad"} sub={result.evalOn && m.pass > 0 ? `${pct1(m.firstPay / m.pass)} of those that passed` : undefined} />
+              <Tile label={`Use all ${R.maxPayouts} payouts`} value={pct1(m.maxPaid)} />
+              <Tile label="Blow the account" value={pct1(m.bustEval + m.bustFund)} tone="bad" sub={result.evalOn ? `${pct1(m.bustEval)} in evaluation, ${pct1(m.bustFund)} funded` : undefined} />
+              <Tile label="Average paid out per account" value={money(m.avgPay)} sub={`you keep ${R.split}% of each payout`} />
+              <Tile label={`Average result after the $${result.fee} price`} value={money(m.ev)} tone={m.ev >= 0 ? "good" : "bad"} sub={m.firstPay >= 0.01 ? `about ${money(result.fee / m.firstPay)} spent per account that pays` : undefined} />
+            </div>
+            {result.evalOn && m.timeoutEval > 0.02 && (
+              <div className="fj-sub" style={{ marginTop: 10 }}>{pct1(m.timeoutEval)} of accounts were still going after {evalDays} days without passing or blowing.</div>
+            )}
+          </div>
+
+          <div className="fj-panel">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 4 }}>
+              <p className="fj-panel-title" style={{ margin: 0 }}>Odds by contract size</p>
+              <div className="fj-seg-toggle" role="group" aria-label="Chart metric">
+                <button className={`fj-seg-btn ${sweepMetric === "odds" ? "active" : ""}`} onClick={() => setSweepMetric("odds")}>Odds</button>
+                <button className={`fj-seg-btn ${sweepMetric === "ev" ? "active" : ""}`} onClick={() => setSweepMetric("ev")}>Dollars</button>
+              </div>
+            </div>
+            <div className="fj-sub" style={{ marginBottom: 8 }}>Same strategy and rules, with your contract steps multiplied up to the account's limit. Each point on the bottom axis is the contracts used at each step, and the first is the setting above.</div>
+            <div style={{ width: "100%", height: 300 }}>
+              <ResponsiveContainer>
+                <LineChart data={result.sweep} margin={{ top: 8, right: 16, bottom: 18, left: 4 }}>
+                  <CartesianGrid stroke="var(--border)" vertical={false} />
+                  <XAxis dataKey="name" tick={AXIS_TICK} tickLine={false} axisLine={{ stroke: "var(--border)" }} />
+                  {sweepMetric === "odds"
+                    ? <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} domain={[0, 100]} tickFormatter={(v) => `${v}%`} width={46} />
+                    : <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} tickFormatter={axisMoney} width={62} />}
+                  <Tooltip formatter={(v, n) => (sweepMetric === "odds" ? tipPct(v) : money(v))} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12.5 }} />
+                  <Legend verticalAlign="top" height={30} wrapperStyle={{ fontSize: 12.5 }} />
+                  {sweepMetric === "odds" ? (
+                    <>
+                      {result.evalOn && <Line type="monotone" dataKey="pass" name="Pass evaluation" stroke="var(--amber)" {...lineProps} />}
+                      <Line type="monotone" dataKey="paid" name="Reach a payout" stroke="#6C93AD" {...lineProps} />
+                      <Line type="monotone" dataKey="bust" name="Blow the account" stroke="var(--loss)" {...lineProps} />
+                    </>
+                  ) : (
+                    <>
+                      <ReferenceLine y={0} stroke="var(--border-strong)" />
+                      <Line type="monotone" dataKey="avg" name="Average paid out" stroke="#6C93AD" {...lineProps} />
+                      <Line type="monotone" dataKey="ev" name="After account price" stroke="var(--amber)" {...lineProps} />
+                    </>
+                  )}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="fj-two-col" style={{ marginTop: 0 }}>
+            <div className="fj-panel" style={{ marginBottom: 0 }}>
+              <p className="fj-panel-title" style={{ marginBottom: 4 }}>How accounts play out over time</p>
+              <div className="fj-sub" style={{ marginBottom: 8 }}>Share of all simulated accounts that have got there by each trading day (bottom axis).</div>
+              <div style={{ width: "100%", height: 260 }}>
+                <ResponsiveContainer>
+                  <LineChart data={m.series} margin={{ top: 8, right: 12, bottom: 18, left: 4 }}>
+                    <CartesianGrid stroke="var(--border)" vertical={false} />
+                    <XAxis dataKey="day" type="number" domain={[0, "dataMax"]} tickCount={7} tick={AXIS_TICK} tickLine={false} axisLine={{ stroke: "var(--border)" }} />
+                    <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} domain={[0, 100]} tickFormatter={(v) => `${v}%`} width={46} />
+                    <Tooltip labelFormatter={(d) => `Day ${d}`} formatter={(v) => tipPct(v)} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12.5 }} />
+                    <Legend verticalAlign="top" height={30} wrapperStyle={{ fontSize: 12.5 }} />
+                    {result.evalOn && <Line type="monotone" dataKey="passed" name="Passed" stroke="var(--amber)" {...lineProps} />}
+                    <Line type="monotone" dataKey="paid" name="Got a payout" stroke="#6C93AD" {...lineProps} />
+                    <Line type="monotone" dataKey="busted" name="Blown" stroke="var(--loss)" {...lineProps} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+            <div className="fj-panel" style={{ marginBottom: 0 }}>
+              <p className="fj-panel-title" style={{ marginBottom: 4 }}>Total paid out per account</p>
+              <div className="fj-sub" style={{ marginBottom: 8 }}>What you keep after the split, over the whole run.</div>
+              <div style={{ width: "100%", height: 260 }}>
+                <ResponsiveContainer>
+                  <BarChart data={payHist} margin={{ top: 8, right: 12, bottom: 18, left: 4 }}>
+                    <CartesianGrid stroke="var(--border)" vertical={false} />
+                    <XAxis dataKey="name" tick={AXIS_TICK} tickLine={false} axisLine={{ stroke: "var(--border)" }} interval={0} />
+                    <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} tickFormatter={(v) => `${v}%`} width={46} />
+                    <Tooltip formatter={(v) => `${Number(v).toFixed(1)}% of accounts`} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12.5 }} />
+                    <Bar dataKey="pct" name="Accounts" radius={[4, 4, 0, 0]} isAnimationActive={false}>
+                      {payHist.map((d, i) => <Cell key={d.name} fill={i === 0 ? "var(--loss)" : "var(--amber)"} />)}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -6033,15 +6569,17 @@ function ChangeComparisonPanel({ trades, notes }) {
   );
 }
 
-function DetailView({ selected, trades, settings, strategies, notes, accounts, onAddNote, onUpdateNote, onDeleteNote, onBack, onNavigate, onEdit, onDelete, onBulkUpdate, onBulkCopy }) {
+function DetailView({ selected, trades, settings, strategies, notes, accounts, onAddNote, onUpdateNote, onDeleteNote, onBack, onNavigate, onEdit, onDelete, onBulkUpdate, onBulkCopy, onRename }) {
   const isStrategy = selected.type === "strategy";
+  const [renaming, setRenaming] = useState(false);
+  const [renameVal, setRenameVal] = useState("");
   const list = isStrategy ? strategies : Object.keys(settings);
   const idx = list.indexOf(selected.key);
   const [showAddNote, setShowAddNote] = useState(false);
   const [editingNoteId, setEditingNoteId] = useState(null);
   const [tab, setTab] = useState("overview"); // overview | performance | risk | trades | notes
 
-  useEffect(() => { setShowAddNote(false); setEditingNoteId(null); setTab("overview"); }, [selected.type, selected.key]);
+  useEffect(() => { setShowAddNote(false); setEditingNoteId(null); setRenaming(false); setTab("overview"); }, [selected.type, selected.key]);
 
   const entityNotes = useMemo(
     () => notes.filter((n) => getNoteLinks(n).some((l) => l.type === selected.type && l.key === selected.key))
@@ -6087,8 +6625,21 @@ function DetailView({ selected, trades, settings, strategies, notes, accounts, o
             <div>
               <div className="fj-sub" style={{ fontSize: 12.5 }}>{isStrategy ? "Strategy" : "Market"}</div>
               <div className="fj-detail-title" style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <span>{selected.key}{!isStrategy && settings[selected.key] && ` · ${settings[selected.key].label}`}</span>
-                {grade && <GradeBadge grade={grade} />}
+                {renaming ? (
+                  <form style={{ display: "flex", gap: 6, alignItems: "center" }} onSubmit={(e) => { e.preventDefault(); if (onRename(selected.key, renameVal) !== false || renameVal.trim() === selected.key) setRenaming(false); }}>
+                    <input className="fj-input" autoFocus style={{ width: 260, fontSize: 16 }} value={renameVal} onChange={(e) => setRenameVal(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") setRenaming(false); }} aria-label="Strategy name" />
+                    <button type="submit" className="fj-btn primary">Save</button>
+                    <button type="button" className="fj-btn" onClick={() => setRenaming(false)}>Cancel</button>
+                  </form>
+                ) : (
+                  <>
+                    <span>{selected.key}{!isStrategy && settings[selected.key] && ` · ${settings[selected.key].label}`}</span>
+                    {isStrategy && onRename && (
+                      <button className="fj-iconbtn" title="Rename strategy" aria-label="Rename strategy" onClick={() => { setRenameVal(selected.key); setRenaming(true); }}><Pencil size={15} /></button>
+                    )}
+                  </>
+                )}
+                {grade && !renaming && <GradeBadge grade={grade} />}
               </div>
               <div className={`fj-hero-value ${stats.n === 0 ? "fj-neutral" : stats.totalPnl >= 0 ? "fj-profit" : "fj-loss"}`}>{stats.n ? money(stats.totalPnl) : "$0.00"}</div>
               <div className="fj-hero-meta" style={{ marginTop: 6 }}>
