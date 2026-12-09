@@ -2,9 +2,9 @@ import React, { useState, useEffect, useMemo, useCallback, useRef, useId } from 
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer, BarChart, Bar, ReferenceLine, ScatterChart, Scatter, Cell,
-  Area, ComposedChart, ErrorBar, Customized, Legend
+  Area, ComposedChart, ErrorBar, Customized, Legend, AreaChart, RadarChart, PolarGrid, PolarAngleAxis, Radar
 } from "recharts";
-import { Plus, Trash2, Pencil, X, TrendingUp, TrendingDown, RotateCcw, Settings2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, ArrowLeft, Upload, Download, Sun, Moon } from "lucide-react";
+import { Plus, Trash2, Pencil, X, TrendingUp, TrendingDown, RotateCcw, Settings2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, ArrowLeft, Upload, Download, Sun, Moon, LayoutDashboard, CalendarDays, Wallet, List, History, SlidersHorizontal, FlaskConical } from "lucide-react";
 import Papa from "papaparse";
 
 // ---------- constants ----------
@@ -1162,6 +1162,27 @@ export default function TradingJournal() {
   };
 
   const handleDelete = (id) => setTrades((prev) => prev.filter((t) => t.id !== id));
+
+  // Remove whole strategies. mode "trades" deletes every trade logged under
+  // them; mode "tag" keeps the real trades and only clears the strategy label.
+  // Copies (a trade viewed under a second strategy) exist only to show up
+  // under that strategy, so they go in both modes.
+  const deleteStrategies = (names, mode) => {
+    const gone = new Set(names);
+    setTrades((prev) => {
+      if (mode === "tag") {
+        return prev.filter((t) => !(gone.has(t.strategy) && t._isCopy)).map((t) => (gone.has(t.strategy) ? { ...t, strategy: "" } : t));
+      }
+      return prev.filter((t) => !gone.has(t.strategy));
+    });
+    setNotes((prev) => prev.map((n) => {
+      let out = n;
+      if (Array.isArray(n.links)) out = { ...n, links: n.links.filter((l) => !(l.type === "strategy" && gone.has(l.key))) };
+      if (n.entityType === "strategy" && gone.has(n.entityKey)) { out = { ...out }; delete out.entityType; delete out.entityKey; }
+      return out;
+    }));
+    setSelectedEntity((s) => (s && s.type === "strategy" && gone.has(s.key) ? null : s));
+  };
   const startEdit = (t) => { setEditingId(t.id); setShowForm(true); };
 
   // Manually log several trades at once from one form, instead of opening
@@ -1578,7 +1599,7 @@ export default function TradingJournal() {
   return (
     <div className="fj-root" data-theme={theme}>
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
         .fj-root {
           --bg: #FFFFFF;
@@ -1603,15 +1624,15 @@ export default function TradingJournal() {
           -webkit-font-smoothing: antialiased;
           background: var(--bg);
           color: var(--text);
-          padding: 0 max(20px, calc((100% - 1160px) / 2)) 56px;
           min-height: 100vh;
+          --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
         }
         .fj-root[data-theme="dark"] {
-          --bg: #0A0E11;
-          --panel: #11161B;
-          --panel-alt: #182027;
-          --border: #222B33;
-          --border-strong: #33404A;
+          --bg: #0B0C0E;
+          --panel: #111214;
+          --panel-alt: #17191C;
+          --border: #202226;
+          --border-strong: #31343A;
           --text: #D9E1E8;
           --text-bright: #F3F6F8;
           --text-dim: #8493A0;
@@ -1630,7 +1651,78 @@ export default function TradingJournal() {
         .fj-root button, .fj-root input, .fj-root select, .fj-root textarea { font-family: inherit; }
         .fj-mono, .fj-display { font-family: 'Inter', system-ui, sans-serif; }
 
-        /* ---- top bar ---- */
+        /* ---- app shell: sidebar + main ---- */
+        .fj-shell { display:grid; grid-template-columns: 232px minmax(0,1fr); min-height:100vh; }
+        .fj-sidebar { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; gap:4px; padding:18px 14px 16px;
+          border-right:1px solid var(--border); background:var(--bg); }
+        .fj-side-brand { display:flex; align-items:center; gap:10px; padding:2px 8px 18px; }
+        .fj-side-label { font-size:11px; letter-spacing:0.08em; color:var(--text-dim); padding:6px 10px 8px; }
+        .fj-nav { display:flex; flex-direction:column; gap:2px; }
+        .fj-nav-item { display:flex; align-items:center; gap:11px; width:100%; text-align:left; background:none; border:none; color:var(--text-dim);
+          font-size:14.5px; font-weight:500; padding:9px 10px; border-radius:10px; cursor:pointer; }
+        .fj-nav-item:hover { color:var(--text-bright); background:var(--panel-alt); }
+        .fj-nav-item.active { color:var(--text-bright); background:var(--panel-alt); font-weight:600; }
+        .fj-nav-item:focus-visible { outline:2px solid var(--amber); outline-offset:2px; }
+        .fj-side-foot { margin-top:auto; display:flex; flex-direction:column; gap:8px; }
+        .fj-side-foot .fj-btn { width:100%; justify-content:center; }
+        .fj-main { min-width:0; display:flex; flex-direction:column; }
+        .fj-topbar { position:sticky; top:0; z-index:20; display:flex; justify-content:space-between; align-items:center; gap:12px;
+          padding:12px 28px; border-bottom:1px solid var(--border); background:var(--bg); }
+        .fj-crumb { font-size:15px; font-weight:600; color:var(--text-bright); display:flex; align-items:center; gap:8px; min-width:0; }
+        .fj-crumb span.dim { color:var(--text-dim); font-weight:500; }
+        .fj-btn.fj-topbar-add { display:none; }
+        .fj-content { padding:22px 28px 64px; width:100%; max-width:1560px; }
+
+        /* ---- dashboard cards ---- */
+        .fj-dtool { display:flex; justify-content:space-between; align-items:center; gap:14px; flex-wrap:wrap; margin-bottom:18px; }
+        .fj-range { display:flex; gap:22px; align-items:center; }
+        .fj-range-btn { background:none; border:none; border-bottom:2px solid transparent; color:var(--text-dim); font-size:14.5px; font-weight:500; padding:8px 0; cursor:pointer; }
+        .fj-range-btn:hover { color:var(--text-bright); }
+        .fj-range-btn.active { color:var(--text-bright); font-weight:700; border-bottom-color:var(--text-bright); }
+        .fj-range-btn:focus-visible { outline:2px solid var(--amber); outline-offset:3px; }
+        .fj-dtool-right { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+        .fj-kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:14px; margin-bottom:14px; }
+        .fj-card { background:var(--panel); border:1px solid var(--border); border-radius:18px; padding:20px 22px; min-width:0; }
+        .fj-kpi { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+        .fj-kpi-label { font-size:11px; letter-spacing:0.07em; color:var(--text-dim); text-transform:uppercase; margin-bottom:8px; }
+        .fj-kpi-value { font-family:var(--mono); font-size:27px; font-weight:500; letter-spacing:-0.02em; color:var(--text-bright); line-height:1.1; }
+        .fj-kpi-row { display:flex; align-items:baseline; gap:8px; flex-wrap:wrap; }
+        .fj-kpi-delta { font-family:var(--mono); font-size:11.5px; font-weight:500; }
+        .fj-kpi-sub { font-size:12px; color:var(--text-dim); margin-top:8px; }
+        .fj-grid-2 { display:grid; grid-template-columns:minmax(0,1.9fr) minmax(0,1fr); gap:14px; margin-bottom:14px; }
+        .fj-grid-2.even { grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); }
+        .fj-card-h { font-size:18px; font-weight:500; color:var(--text-bright); margin:0; letter-spacing:-0.01em; }
+        .fj-card-sub { font-size:13.5px; color:var(--text-dim); margin-top:3px; }
+        .fj-card-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:14px; flex-wrap:wrap; }
+        .fj-score { font-family:var(--mono); font-size:15px; font-weight:600; color:var(--text-bright); border:1px solid var(--border); border-radius:999px; padding:5px 12px; }
+        .fj-score small { color:var(--text-dim); font-weight:400; font-size:11px; }
+        .fj-mcal { display:grid; grid-template-columns:repeat(7, minmax(0,1fr)); gap:6px; }
+        .fj-mcal-dow { font-size:11px; color:var(--text-dim); text-align:center; padding-bottom:4px; letter-spacing:0.04em; }
+        .fj-mcal-cell { min-height:58px; border:1px solid var(--border); border-radius:10px; padding:6px 8px; display:flex; flex-direction:column; justify-content:space-between; font-size:11.5px; color:var(--text-dim); }
+        .fj-mcal-cell.blank { border-color:transparent; }
+        .fj-mcal-cell.up { background:var(--profit-soft); border-color:color-mix(in srgb, var(--profit) 45%, transparent); }
+        .fj-mcal-cell.down { background:var(--loss-soft); border-color:color-mix(in srgb, var(--loss) 45%, transparent); }
+        .fj-mcal-pnl { font-family:var(--mono); font-size:11.5px; font-weight:600; }
+        .fj-rt { width:100%; border-collapse:collapse; font-size:13px; }
+        .fj-rt th { text-align:left; font-size:11px; letter-spacing:0.06em; color:var(--text-dim); font-weight:500; padding:6px 8px; text-transform:uppercase; }
+        .fj-rt td { padding:9px 8px; border-top:1px solid var(--border); }
+        .fj-rt tbody tr { cursor:pointer; }
+        .fj-rt tbody tr:hover td { background:var(--panel-alt); }
+        .fj-side-chip { font-family:var(--mono); }
+        @media (max-width: 1100px) { .fj-grid-2, .fj-grid-2.even { grid-template-columns:minmax(0,1fr); } }
+        @media (max-width: 860px) {
+          .fj-shell { grid-template-columns:minmax(0,1fr); }
+          .fj-sidebar { position:static; height:auto; flex-direction:row; align-items:center; padding:8px 12px; overflow-x:auto; border-right:none; border-bottom:1px solid var(--border); gap:6px; }
+          .fj-side-brand, .fj-side-label, .fj-side-foot { display:none; }
+          .fj-nav { flex-direction:row; gap:4px; }
+          .fj-nav-item { white-space:nowrap; width:auto; padding:8px 12px; }
+          .fj-topbar { padding:10px 16px; position:static; }
+          .fj-btn.fj-topbar-add { display:inline-flex; }
+          .fj-content { padding:16px 16px 56px; }
+          .fj-range { gap:16px; overflow-x:auto; }
+        }
+
+        /* ---- top bar (legacy header, still used by sub-views) ---- */
         .fj-header { display:flex; justify-content:space-between; align-items:center; padding:16px 0; flex-wrap: wrap; gap: 12px; }
         .fj-brand { display:flex; align-items:center; gap:10px; }
         .fj-brand-mark { width:30px; height:30px; border-radius:8px; background:var(--amber); display:grid; place-items:center; flex-shrink:0; }
@@ -1870,9 +1962,18 @@ export default function TradingJournal() {
         @media (prefers-reduced-motion: reduce) { .fj-root * { transition:none !important; } }
       `}</style>
 
-      <Header
+      <div className="fj-shell">
+        <Sidebar
+          view={view}
+          onView={(k) => { if (k === "home") setSelectedEntity(null); setView(k); }}
+          onAdd={() => { setEditingId(null); setShowForm(true); }}
+          onBulkAdd={() => setShowBulkForm(true)}
+        />
+        <div className="fj-main">
+      <TopBar
+        crumb={NAV_ITEMS.find(([k]) => k === view)?.[1] || ""}
+        subCrumb={view === "home" && selectedEntity ? selectedEntity.key : ""}
         onAdd={() => { setEditingId(null); setShowForm(true); }}
-        onBulkAdd={() => setShowBulkForm(true)}
         onSettings={() => setShowSettings((s) => !s)}
         onExport={handleExport}
         onImportClick={triggerImport}
@@ -1884,6 +1985,7 @@ export default function TradingJournal() {
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
       />
+      <div className="fj-content">
 
       <input
         ref={fileInputRef}
@@ -2001,21 +2103,6 @@ export default function TradingJournal() {
         <SettingsPanel settings={settings} setSettings={setSettings} trades={trades} setTrades={setTrades} onClose={() => setShowSettings(false)} />
       )}
 
-      <div className="fj-tabs">
-        {[
-          ["home", "Dashboard"],
-          ["calendar", "Calendar"],
-          ["accounts", "Accounts"],
-          ["log", "Trade Log"],
-          ["timeline", "Timeline"],
-          ["optimizer", "Optimizer"],
-          ["simulator", "Simulator"],
-        ].map(([key, label]) => (
-          <button key={key} className={`fj-tab ${view === key ? "active" : ""}`} onClick={() => setView(key)}>
-            {label}
-          </button>
-        ))}
-      </div>
 
       {view === "home" && (
         selectedEntity ? (
@@ -2045,6 +2132,7 @@ export default function TradingJournal() {
             strategies={strategies}
             onSelect={(type, key) => setSelectedEntity({ type, key })}
             onViewAccounts={() => setView("accounts")}
+            onDeleteStrategies={deleteStrategies}
           />
         )
       )}
@@ -2095,6 +2183,9 @@ export default function TradingJournal() {
           onSave={handleBulkAdd}
         />
       )}
+      </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -2506,7 +2597,42 @@ function SignalAnalysisPanel({ trades, settings }) {
 }
 
 
-function Header({ onAdd, onBulkAdd, onSettings, onExport, onImportClick, onTradovateImportClick, onNinjaTraderImportClick, onSignalImportClick, onBackup, onRestoreClick, theme, onToggleTheme }) {
+const NAV_ITEMS = [
+  ["home", "Dashboard", LayoutDashboard],
+  ["calendar", "Calendar", CalendarDays],
+  ["accounts", "Accounts", Wallet],
+  ["log", "Trade Log", List],
+  ["timeline", "Timeline", History],
+  ["optimizer", "Optimizer", SlidersHorizontal],
+  ["simulator", "Simulator", FlaskConical],
+];
+
+function Sidebar({ view, onView, onAdd, onBulkAdd }) {
+  return (
+    <aside className="fj-sidebar" aria-label="Main">
+      <div className="fj-side-brand">
+        <div className="fj-brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="var(--on-accent)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><polyline points="2,13 7,8 10,11 16,4" /></svg>
+        </div>
+        <h1 className="fj-title">Position Ledger</h1>
+      </div>
+      <div className="fj-side-label">CONTENTS</div>
+      <nav className="fj-nav">
+        {NAV_ITEMS.map(([key, label, Icon]) => (
+          <button key={key} className={`fj-nav-item ${view === key ? "active" : ""}`} aria-current={view === key ? "page" : undefined} onClick={() => onView(key)}>
+            <Icon size={17} strokeWidth={1.75} /> {label}
+          </button>
+        ))}
+      </nav>
+      <div className="fj-side-foot">
+        <button className="fj-btn" onClick={onBulkAdd} title="Log several trades at once in a table, instead of one at a time"><Plus size={15} /> Add multiple</button>
+        <button className="fj-btn primary" onClick={onAdd}><Plus size={15} /> Add trade</button>
+      </div>
+    </aside>
+  );
+}
+
+function TopBar({ crumb, subCrumb, onAdd, onSettings, onExport, onImportClick, onTradovateImportClick, onNinjaTraderImportClick, onSignalImportClick, onBackup, onRestoreClick, theme, onToggleTheme }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
   useEffect(() => {
@@ -2519,14 +2645,13 @@ function Header({ onAdd, onBulkAdd, onSettings, onExport, onImportClick, onTrado
   }, [menuOpen]);
   const pick = (fn) => () => { setMenuOpen(false); fn(); };
   return (
-    <div className="fj-header">
-      <div className="fj-brand">
-        <div className="fj-brand-mark" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="var(--on-accent)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><polyline points="2,13 7,8 10,11 16,4" /></svg>
-        </div>
-        <h1 className="fj-title">Position Ledger</h1>
+    <div className="fj-topbar">
+      <div className="fj-crumb">
+        <span className={subCrumb ? "dim" : ""}>{crumb}</span>
+        {subCrumb && <><span className="dim">/</span><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{subCrumb}</span></>}
       </div>
       <div className="fj-header-actions">
+        <button className="fj-btn primary fj-topbar-add" onClick={onAdd}><Plus size={15} /> Add trade</button>
         <button
           className="fj-btn icon"
           onClick={onToggleTheme}
@@ -2555,8 +2680,6 @@ function Header({ onAdd, onBulkAdd, onSettings, onExport, onImportClick, onTrado
             </div>
           )}
         </div>
-        <button className="fj-btn" onClick={onBulkAdd} title="Log several trades at once in a table, instead of one at a time"><Plus size={15} /> Add multiple</button>
-        <button className="fj-btn primary" onClick={onAdd}><Plus size={15} /> Add trade</button>
       </div>
     </div>
   );
@@ -4369,7 +4492,7 @@ function ChangeMarkerLabel({ viewBox, note, onHover }) {
 }
 
 const axisMoney = (v) => (v < 0 ? "-$" + Math.abs(v).toLocaleString() : "$" + v.toLocaleString());
-const AXIS_TICK = { fontSize: 11.5, fontFamily: "Inter, sans-serif", fill: "var(--text-dim)" };
+const AXIS_TICK = { fontSize: 11, fontFamily: "'JetBrains Mono', ui-monospace, monospace", fill: "var(--text-dim)" };
 
 // ---------- chart controls ----------
 
@@ -4693,7 +4816,78 @@ function SortToggle({ value, onChange }) {
   );
 }
 
-function GroupTable({ rows, showGrade, onSelect, selected = [], onToggle, colorFor, pageSize = 8, emptyText }) {
+function DeleteStrategiesModal({ items, onConfirm, onClose }) {
+  const [mode, setMode] = useState("trades");
+  const [typed, setTyped] = useState("");
+  const totalTrades = items.reduce((s, i) => s + i.trades, 0);
+  const totalCopies = items.reduce((s, i) => s + i.copies, 0);
+  const totalReal = items.reduce((s, i) => s + i.real, 0);
+  const elsewhere = items.reduce((s, i) => s + i.copiedElsewhere, 0);
+  const needsTyping = mode === "trades" && totalTrades > 0;
+  const ok = !needsTyping || typed.trim().toUpperCase() === "DELETE";
+  const n = items.length;
+  return (
+    <div className="fj-modal-backdrop" onClick={onClose}>
+      <div className="fj-modal" role="dialog" aria-modal="true" aria-labelledby="fj-del-title" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+          <p id="fj-del-title" className="fj-panel-title" style={{ margin: 0 }}>Delete {n} strateg{n === 1 ? "y" : "ies"}?</p>
+          <button className="fj-iconbtn" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+
+        <div className="fj-table-wrap" style={{ maxHeight: 220, overflowY: "auto", marginBottom: 14 }}>
+          <table className="fj-table">
+            <thead><tr><th>Strategy</th><th style={{ textAlign: "right" }}>Trades</th><th style={{ textAlign: "right" }}>Net P&amp;L</th></tr></thead>
+            <tbody>
+              {items.map((i) => (
+                <tr key={i.name}>
+                  <td>{i.name}{i.copies > 0 && <span className="fj-sub"> · {i.copies} copied from other strategies</span>}</td>
+                  <td style={{ textAlign: "right" }}>{i.trades}</td>
+                  <td style={{ textAlign: "right" }} className={i.pnl >= 0 ? "fj-profit" : "fj-loss"}>{money(i.pnl)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div role="radiogroup" aria-label="What to do with the trades" style={{ display: "grid", gap: 8, marginBottom: 14 }}>
+          {[
+            ["trades", `Delete the strategies and their ${totalTrades} trade${totalTrades === 1 ? "" : "s"}`, "The trades are removed from every total, chart and account balance."],
+            ["tag", `Delete the strategies, keep ${totalReal} original trade${totalReal === 1 ? "" : "s"}`, "The originals stay in your log and totals, with no strategy attached."],
+          ].map(([key, label, sub]) => (
+            <label key={key} style={{ display: "flex", gap: 10, alignItems: "flex-start", cursor: "pointer", padding: "10px 12px", borderRadius: 10, border: `1px solid ${mode === key ? (key === "trades" ? "var(--loss)" : "var(--amber)") : "var(--border)"}` }}>
+              <input type="radio" name="del-mode" checked={mode === key} onChange={() => setMode(key)} style={{ marginTop: 3, accentColor: key === "trades" ? "var(--loss)" : "var(--amber)" }} />
+              <span><b style={{ color: "var(--text-bright)", fontSize: 14 }}>{label}</b><span className="fj-sub" style={{ display: "block", marginTop: 2 }}>{sub}</span></span>
+            </label>
+          ))}
+        </div>
+
+        {(totalCopies > 0 || elsewhere > 0) && (
+          <div className="fj-sub" style={{ marginBottom: 12 }}>
+            {totalCopies > 0 && <>The {totalCopies} copied trade{totalCopies === 1 ? "" : "s"} are removed either way, since they only exist to show under their strategy. </>}
+            {elsewhere > 0 && <>{elsewhere} trade{elsewhere === 1 ? "" : "s"} copied from these strategies into other strategies will stay there.</>}
+          </div>
+        )}
+        <div className="fj-sub" style={{ marginBottom: 12 }}>Notes linked to these strategies are kept. This can't be undone, so back up first if you're unsure.</div>
+
+        {needsTyping && (
+          <div className="fj-form-field" style={{ marginBottom: 14 }}>
+            <label htmlFor="fj-del-confirm">Type DELETE to confirm</label>
+            <input id="fj-del-confirm" className="fj-input" autoFocus value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+          </div>
+        )}
+
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button className="fj-btn" onClick={onClose}>Cancel</button>
+          <button className="fj-btn danger" disabled={!ok} style={ok ? { borderColor: "var(--loss)", color: "var(--loss)" } : { opacity: 0.5, cursor: "not-allowed" }} onClick={() => onConfirm(mode)}>
+            <Trash2 size={14} /> {mode === "trades" ? `Delete ${n} strateg${n === 1 ? "y" : "ies"} and ${totalTrades} trade${totalTrades === 1 ? "" : "s"}` : `Delete ${n} strateg${n === 1 ? "y" : "ies"}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GroupTable({ rows, showGrade, onSelect, selected = [], onToggle, colorFor, pageSize = 8, emptyText, manage = false, picked = [], onPick }) {
   const [sortKey, setSortKey] = useState("pnl");
   const [sortDir, setSortDir] = useState("desc");
   const [showAll, setShowAll] = useState(false);
@@ -4722,7 +4916,7 @@ function GroupTable({ rows, showGrade, onSelect, selected = [], onToggle, colorF
         <table className="fj-table fj-group-table">
           <thead>
             <tr>
-              {onToggle && <th style={{ width: 34 }} aria-label="Compare on chart" />}
+              {(onToggle || manage) && <th style={{ width: 34 }} aria-label={manage ? "Select to delete" : "Compare on chart"} />}
               <Th k="name">Name</Th>
               {showGrade && <th style={{ width: 54 }}>Grade</th>}
               <Th k="pnl" right>Net P&amp;L</Th>
@@ -4736,13 +4930,18 @@ function GroupTable({ rows, showGrade, onSelect, selected = [], onToggle, colorF
           <tbody>
             {visible.map((r) => {
               const up = r.stats.totalPnl >= 0;
-              const picked = selected.includes(r.key);
+              const isPicked = manage ? picked.includes(r.key) : selected.includes(r.key);
               return (
-                <tr key={r.key} className={`fj-row-click ${picked ? "picked" : ""}`} onClick={() => onSelect(r.key)}>
-                  {onToggle && (
+                <tr key={r.key} className={`fj-row-click ${isPicked ? "picked" : ""}`} onClick={() => (manage ? onPick(r.key) : onSelect(r.key))}>
+                  {manage && (
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={isPicked} onChange={() => onPick(r.key)} aria-label={`Select ${r.key} to delete`} style={{ accentColor: "var(--loss)" }} />
+                    </td>
+                  )}
+                  {!manage && onToggle && (
                     <td onClick={(e) => e.stopPropagation()}>
                       <input
-                        type="checkbox" checked={picked} onChange={() => onToggle(r.key)}
+                        type="checkbox" checked={isPicked} onChange={() => onToggle(r.key)}
                         aria-label={`Compare ${r.key} on the chart`} title="Overlay on the chart"
                         style={{ accentColor: colorFor ? colorFor(r.key) : undefined }}
                       />
@@ -4797,7 +4996,380 @@ function rangeCutoff(anchor, key) {
   return d.toISOString().slice(0, 10);
 }
 
-function HomeView({ settings, trades, accounts, strategies, onSelect, onViewAccounts }) {
+// ---------- dashboard widgets ----------
+
+const shortDate = (d) => {
+  if (!d) return "";
+  const [y, m, day] = d.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, day)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+};
+const compactMoney = (v) => {
+  const abs = Math.abs(v);
+  const s = abs >= 1000 ? `${(abs / 1000).toFixed(abs >= 10000 ? 0 : 1)}K` : abs.toFixed(0);
+  return `${v < 0 ? "-" : "+"}$${s}`;
+};
+const clamp01 = (x) => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0);
+
+function dashMetrics(list) {
+  const st = calcStats(list);
+  const byDay = new Map();
+  list.forEach((t) => byDay.set(t.date, (byDay.get(t.date) || 0) + (Number(t.pnl) || 0)));
+  const days = Array.from(byDay.entries()).sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([date, pnl]) => ({ date, pnl: Number(pnl.toFixed(2)) }));
+  const winDays = days.filter((d) => d.pnl > 0).length;
+  const loseDays = days.filter((d) => d.pnl < 0).length;
+  const grossProfit = st.avgWin * st.wins;
+  const grossLoss = st.avgLoss * st.losses;
+  const awl = st.avgLoss > 0 ? st.avgWin / st.avgLoss : st.avgWin > 0 ? Infinity : null;
+  return { st, days, winDays, loseDays, dayWinRate: days.length ? (winDays / days.length) * 100 : 0, grossProfit, grossLoss, awl };
+}
+
+// Six 0-100 scores averaged into one number. Each is a plain, bounded
+// reading of the stats already on the page, so none of it is a black box.
+function edgeScore(m) {
+  const { st, days } = m;
+  if (st.n === 0) return { score: 0, dims: [] };
+  const pf = st.profitFactor;
+  const best = days.length ? Math.max(...days.map((d) => d.pnl)) : 0;
+  const dims = [
+    ["Win rate", clamp01(st.winRate / 60), "Win rate, where 60% or better scores full marks"],
+    ["Profit factor", pf === Infinity ? 1 : pf === null ? 0 : clamp01((pf - 0.5) / 1.5), "Gross profit over gross loss, where 2.0 or better scores full marks"],
+    ["Consistency", st.totalPnl > 0 ? clamp01(1 - best / st.totalPnl) : 0, "How little of the profit came from the single best day"],
+    ["Avg W/L", m.awl === Infinity ? 1 : m.awl === null ? 0 : clamp01(m.awl / 2), "Average win over average loss, where 2.0 or better scores full marks"],
+    ["Recovery", st.totalPnl <= 0 ? 0 : st.maxDD === 0 ? 1 : clamp01(st.totalPnl / st.maxDD / 3), "Net profit over max drawdown, where 3x or better scores full marks"],
+    ["Drawdown", clamp01(1 - st.maxDD / Math.max(m.grossProfit, 1)), "Max drawdown as a share of gross profit, lower is better"],
+  ].map(([k, v, tip]) => ({ k, v: Math.round(v * 100), tip }));
+  return { score: Math.round(dims.reduce((s, d) => s + d.v, 0) / dims.length), dims };
+}
+
+const pctChange = (cur, prev) => {
+  if (prev === null || prev === undefined || !Number.isFinite(prev) || prev === 0 || !Number.isFinite(cur)) return null;
+  return ((cur - prev) / Math.abs(prev)) * 100;
+};
+
+function Ring({ a, b, size = 64 }) {
+  const r = 26, C = 2 * Math.PI * r, total = a + b;
+  const pa = total > 0 ? a / total : 0;
+  const gap = total > 0 && a > 0 && b > 0 ? 4 : 0;
+  const la = Math.max(0, pa * C - gap), lb = Math.max(0, (1 - pa) * C - gap);
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <g transform="rotate(-90 32 32)" fill="none" strokeWidth="7" strokeLinecap="butt">
+        {total === 0 ? <circle cx="32" cy="32" r={r} stroke="var(--border-strong)" /> : (
+          <>
+            <circle cx="32" cy="32" r={r} stroke="var(--profit)" strokeDasharray={`${la} ${C}`} />
+            <circle cx="32" cy="32" r={r} stroke="var(--loss)" strokeDasharray={`${lb} ${C}`} strokeDashoffset={-(pa * C)} />
+          </>
+        )}
+      </g>
+    </svg>
+  );
+}
+
+function KpiCard({ label, value, tone, delta, sub, ring, bar }) {
+  return (
+    <div className="fj-card fj-kpi">
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div className="fj-kpi-label">{label}</div>
+        <div className="fj-kpi-row">
+          <span className="fj-kpi-value" style={tone === "good" ? { color: "var(--profit)" } : tone === "bad" ? { color: "var(--loss)" } : undefined}>{value}</span>
+          {delta !== null && delta !== undefined && (
+            <span className="fj-kpi-delta" style={{ color: delta >= 0 ? "var(--profit)" : "var(--loss)" }} title="Change compared with the previous period of the same length">
+              {delta >= 0 ? "+" : "−"}{Math.abs(delta) >= 1000 ? ">999" : Math.abs(delta).toFixed(1)}%
+            </span>
+          )}
+        </div>
+        {sub && <div className="fj-kpi-sub">{sub}</div>}
+        {bar && (
+          <div style={{ display: "flex", gap: 4, marginTop: 10 }} aria-hidden="true">
+            <div style={{ height: 6, borderRadius: 3, background: "var(--profit)", flex: Math.max(bar[0], 0.0001) }} />
+            <div style={{ height: 6, borderRadius: 3, background: "var(--loss)", flex: Math.max(bar[1], 0.0001) }} />
+          </div>
+        )}
+      </div>
+      {ring && <Ring a={ring[0]} b={ring[1]} />}
+    </div>
+  );
+}
+
+function DashKpis({ m, prev }) {
+  const st = m.st, p = prev;
+  const pf = st.profitFactor;
+  const fmtPFv = pf === null ? "—" : pf === Infinity ? "∞" : pf.toFixed(2);
+  const awl = m.awl;
+  return (
+    <div className="fj-kpis">
+      <KpiCard
+        label="Net P&L" value={st.n ? money(st.totalPnl) : "$0.00"} tone={st.n === 0 ? undefined : st.totalPnl >= 0 ? "good" : "bad"}
+        delta={p ? pctChange(st.totalPnl, p.st.totalPnl) : null}
+        sub={`${st.n} trade${st.n === 1 ? "" : "s"}${st.totalFees > 0 ? ` · ${money(st.totalFees)} in fees` : ""}`}
+      />
+      <KpiCard
+        label="Win rate" value={st.n ? `${st.winRate.toFixed(1)}%` : "—"}
+        delta={p && p.st.n ? pctChange(st.winRate, p.st.winRate) : null}
+        sub={`${st.wins}W · ${st.scratches}BE · ${st.losses}L`} ring={[st.wins, st.losses]}
+      />
+      <KpiCard
+        label="Profit factor" value={fmtPFv}
+        delta={p && p.st.profitFactor !== null && p.st.profitFactor !== Infinity && pf !== null && pf !== Infinity ? pctChange(pf, p.st.profitFactor) : null}
+        sub="Profit ÷ loss" ring={[m.grossProfit, m.grossLoss]}
+      />
+      <KpiCard
+        label="Average win / loss" value={awl === null ? "—" : awl === Infinity ? "∞" : awl.toFixed(2)}
+        delta={p && p.awl && p.awl !== Infinity && awl && awl !== Infinity ? pctChange(awl, p.awl) : null}
+        sub={st.n ? `${money(st.avgWin)} / ${money(st.avgLoss)}` : undefined} bar={st.n ? [st.avgWin, st.avgLoss] : null}
+      />
+      <KpiCard
+        label="Day win rate" value={m.days.length ? `${m.dayWinRate.toFixed(1)}%` : "—"}
+        delta={p && p.days.length ? pctChange(m.dayWinRate, p.dayWinRate) : null}
+        sub={`${m.days.length} trading day${m.days.length === 1 ? "" : "s"}`} ring={[m.winDays, m.loseDays]}
+      />
+    </div>
+  );
+}
+
+function EdgeCard({ m }) {
+  const es = useMemo(() => edgeScore(m), [m]);
+  return (
+    <div className="fj-card">
+      <div className="fj-card-head" style={{ marginBottom: 6 }}>
+        <div>
+          <p className="fj-card-h">Edge score</p>
+          <div className="fj-card-sub">Six dimensions of repeatability</div>
+        </div>
+        {es.dims.length > 0 && <span className="fj-score" title="Average of the six scores below">{es.score} <small>/100</small></span>}
+      </div>
+      {es.dims.length === 0 ? <div className="fj-empty">Log some trades to see this.</div> : (
+        <>
+          <div style={{ width: "100%", height: 250 }}>
+            <ResponsiveContainer>
+              <RadarChart data={es.dims} outerRadius="68%">
+                <PolarGrid stroke="var(--border-strong)" />
+                <PolarAngleAxis dataKey="k" tick={{ ...AXIS_TICK, fontSize: 11.5 }} />
+                <Radar dataKey="v" stroke="var(--amber)" fill="var(--amber)" fillOpacity={0.22} strokeWidth={2} isAnimationActive={false} />
+                <Tooltip formatter={(v) => [`${v} / 100`, "Score"]} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12.5 }} />
+              </RadarChart>
+            </ResponsiveContainer>
+          </div>
+          <details style={{ marginTop: 4 }}>
+            <summary className="fj-sub" style={{ cursor: "pointer" }}>How each score is worked out</summary>
+            <ul className="fj-sub" style={{ margin: "8px 0 0", paddingLeft: 18, lineHeight: 1.6 }}>
+              {es.dims.map((d) => <li key={d.k}><b style={{ color: "var(--text-bright)" }}>{d.k} {d.v}:</b> {d.tip}.</li>)}
+            </ul>
+          </details>
+        </>
+      )}
+    </div>
+  );
+}
+
+function DailyPnlCard({ days }) {
+  return (
+    <div className="fj-card">
+      <div className="fj-card-head">
+        <div>
+          <p className="fj-card-h">Daily P&amp;L</p>
+          <div className="fj-card-sub">Realized result by trading day</div>
+        </div>
+      </div>
+      {days.length === 0 ? <div className="fj-empty">No trading days in this range.</div> : (
+        <div style={{ width: "100%", height: 250 }}>
+          <ResponsiveContainer>
+            <BarChart data={days} margin={{ top: 6, right: 16, bottom: 0, left: 0 }}>
+              <CartesianGrid stroke="var(--border)" strokeDasharray="2 4" vertical={false} />
+              <XAxis dataKey="date" tickFormatter={shortDate} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={28} />
+              <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} tickFormatter={axisMoney} width={62} />
+              <ReferenceLine y={0} stroke="var(--border-strong)" />
+              <Tooltip labelFormatter={shortDate} formatter={(v) => [money(v), "P&L"]} cursor={{ fill: "var(--panel-alt)" }} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12.5 }} />
+              <Bar dataKey="pnl" radius={[3, 3, 0, 0]} maxBarSize={22} isAnimationActive={false}>
+                {days.map((d) => <Cell key={d.date} fill={d.pnl >= 0 ? "var(--profit)" : "var(--loss)"} />)}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DrawdownCard({ list }) {
+  const data = useMemo(() => {
+    const curve = equityCurve(list);
+    const perDay = new Map();
+    let peak = 0;
+    curve.forEach((p) => {
+      if (p.equity > peak) peak = p.equity;
+      perDay.set(p.date, Number((p.equity - peak).toFixed(2)));
+    });
+    return Array.from(perDay.entries()).map(([date, dd]) => ({ date, dd }));
+  }, [list]);
+  const gid = useId().replace(/:/g, "");
+  return (
+    <div className="fj-card">
+      <div className="fj-card-head">
+        <div>
+          <p className="fj-card-h">Drawdown</p>
+          <div className="fj-card-sub">Distance from the running equity peak</div>
+        </div>
+      </div>
+      {data.length < 2 ? <div className="fj-empty">Needs at least two trading days.</div> : (
+        <div style={{ width: "100%", height: 250 }}>
+          <ResponsiveContainer>
+            <AreaChart data={data} margin={{ top: 6, right: 16, bottom: 0, left: 0 }}>
+              <defs>
+                <linearGradient id={`dd${gid}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--loss)" stopOpacity={0.05} />
+                  <stop offset="100%" stopColor="var(--loss)" stopOpacity={0.4} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid stroke="var(--border)" strokeDasharray="2 4" vertical={false} />
+              <XAxis dataKey="date" tickFormatter={shortDate} tick={AXIS_TICK} tickLine={false} axisLine={false} minTickGap={28} />
+              <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} tickFormatter={axisMoney} width={62} />
+              <Tooltip labelFormatter={shortDate} formatter={(v) => [money(v), "Below peak"]} contentStyle={{ background: "var(--panel)", border: "1px solid var(--border)", borderRadius: 8, fontSize: 12.5 }} />
+              <Area type="monotone" dataKey="dd" stroke="var(--loss)" strokeWidth={2} fill={`url(#dd${gid})`} isAnimationActive={false} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MiniCalendar({ list, anchorDate }) {
+  const [ym, setYm] = useState(() => (anchorDate || new Date().toISOString().slice(0, 10)).slice(0, 7));
+  useEffect(() => { if (anchorDate) setYm(anchorDate.slice(0, 7)); }, [anchorDate]);
+  const [y, mo] = ym.split("-").map(Number);
+  const byDay = useMemo(() => {
+    const map = new Map();
+    list.forEach((t) => { if (t.date && t.date.slice(0, 7) === ym) map.set(t.date, (map.get(t.date) || 0) + (Number(t.pnl) || 0)); });
+    return map;
+  }, [list, ym]);
+  const first = new Date(Date.UTC(y, mo - 1, 1)).getUTCDay();
+  const dim = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const monthTotal = Array.from(byDay.values()).reduce((s, v) => s + v, 0);
+  const shift = (d) => { const nd = new Date(Date.UTC(y, mo - 1 + d, 1)); setYm(`${nd.getUTCFullYear()}-${String(nd.getUTCMonth() + 1).padStart(2, "0")}`); };
+  const cells = [];
+  for (let i = 0; i < first; i++) cells.push(null);
+  for (let d = 1; d <= dim; d++) cells.push(d);
+  return (
+    <div className="fj-card">
+      <div className="fj-card-head" style={{ marginBottom: 12 }}>
+        <div>
+          <p className="fj-card-h">{new Date(Date.UTC(y, mo - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}</p>
+          <div className="fj-card-sub">{byDay.size ? <>Month total <b className={monthTotal >= 0 ? "fj-profit" : "fj-loss"}>{money(monthTotal)}</b> over {byDay.size} day{byDay.size === 1 ? "" : "s"}</> : "No trades this month"}</div>
+        </div>
+        <div style={{ display: "flex", gap: 6 }}>
+          <button className="fj-iconbtn" style={{ border: "1px solid var(--border)", borderRadius: 8 }} onClick={() => shift(-1)} aria-label="Previous month"><ChevronLeft size={16} /></button>
+          <button className="fj-iconbtn" style={{ border: "1px solid var(--border)", borderRadius: 8 }} onClick={() => shift(1)} aria-label="Next month"><ChevronRight size={16} /></button>
+        </div>
+      </div>
+      <div className="fj-mcal">
+        {["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"].map((d) => <div key={d} className="fj-mcal-dow">{d}</div>)}
+        {cells.map((d, i) => {
+          if (d === null) return <div key={`b${i}`} className="fj-mcal-cell blank" />;
+          const key = `${ym}-${String(d).padStart(2, "0")}`;
+          const v = byDay.get(key);
+          return (
+            <div key={key} className={`fj-mcal-cell ${v === undefined ? "" : v >= 0 ? "up" : "down"}`} title={v === undefined ? undefined : `${key}: ${money(v)}`}>
+              <span>{d}</span>
+              {v !== undefined && <span className="fj-mcal-pnl" style={{ color: v >= 0 ? "var(--profit)" : "var(--loss)" }}>{compactMoney(v)}</span>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function RecentTradesCard({ list, onSelect }) {
+  const recent = useMemo(
+    () => [...list].sort((x, y) => `${y.date} ${y.time || ""}`.localeCompare(`${x.date} ${x.time || ""}`)).slice(0, 8),
+    [list]
+  );
+  return (
+    <div className="fj-card">
+      <div className="fj-card-head" style={{ marginBottom: 8 }}>
+        <div>
+          <p className="fj-card-h">Recent trades</p>
+          <div className="fj-card-sub">Open a trade's strategy to review it</div>
+        </div>
+        <span className="fj-sub">{list.length} in range</span>
+      </div>
+      {recent.length === 0 ? <div className="fj-empty">No trades in this range.</div> : (
+        <div className="fj-table-wrap">
+          <table className="fj-rt">
+            <thead><tr><th>Trade</th><th>Side</th><th style={{ textAlign: "right" }}>P&amp;L</th></tr></thead>
+            <tbody>
+              {recent.map((t) => (
+                <tr key={t.id} onClick={() => t.strategy && onSelect("strategy", t.strategy)} title={t.strategy ? `Open ${t.strategy}` : undefined}>
+                  <td>
+                    <b style={{ color: "var(--text-bright)" }}>{t.market}</b>
+                    <div className="fj-sub" style={{ marginTop: 0 }}>{shortDate(t.date)} {t.time || ""}{t.strategy ? ` · ${t.strategy}` : ""}</div>
+                  </td>
+                  <td>{t.direction}</td>
+                  <td style={{ textAlign: "right", fontFamily: "var(--mono)", fontWeight: 600 }} className={t.pnl >= 0 ? "fj-profit" : "fj-loss"}>{money(t.pnl)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StrategyPicker({ rows, selected, onToggle, onClear, onOpen, colorFor }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    const esc = (e) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const shown = rows.filter((r) => r.key.toLowerCase().includes(q.trim().toLowerCase()));
+  return (
+    <div className="fj-menu-wrap" ref={ref}>
+      <button className={`fj-btn ${selected.length ? "primary" : ""}`} onClick={() => setOpen((o) => !o)} aria-haspopup="listbox" aria-expanded={open}>
+        {selected.length === 0 ? "All strategies" : selected.length === 1 ? selected[0] : `${selected.length} strategies`} <ChevronDown size={14} />
+      </button>
+      {open && (
+        <div className="fj-menu" style={{ minWidth: 300, maxHeight: 420, overflowY: "auto", right: "auto", left: 0 }} role="listbox" aria-multiselectable="true">
+          <div style={{ padding: "8px 10px 6px", display: "flex", gap: 8, alignItems: "center" }}>
+            <input className="fj-input" autoFocus placeholder="Find a strategy" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1 }} aria-label="Find a strategy" />
+            {selected.length > 0 && <button className="fj-btn" onClick={onClear}>Clear</button>}
+          </div>
+          <div className="fj-menu-group">Tick to chart and total just these</div>
+          {shown.length === 0 && <div className="fj-sub" style={{ padding: "8px 12px" }}>No match.</div>}
+          {shown.map((r) => {
+            const on = selected.includes(r.key);
+            return (
+              <div key={r.key} className="fj-menu-item" role="option" aria-selected={on} style={{ justifyContent: "space-between", gap: 10, cursor: "default" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 9, cursor: "pointer", flex: 1, minWidth: 0 }}>
+                  <input type="checkbox" checked={on} onChange={() => onToggle(r.key)} style={{ accentColor: colorFor(r.key) }} />
+                  <span className="fj-dot" style={{ background: colorFor(r.key) }} />
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.key}</span>
+                </label>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                  <span className={r.stats.totalPnl >= 0 ? "fj-profit" : "fj-loss"} style={{ fontFamily: "var(--mono)", fontSize: 12 }}>{r.stats.n ? money(r.stats.totalPnl) : "—"}</span>
+                  <button className="fj-iconbtn" title={`Open ${r.key}`} aria-label={`Open ${r.key}`} onClick={() => { setOpen(false); onOpen(r.key); }}><ChevronRight size={15} /></button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HomeView({ settings, trades, accounts, strategies, onSelect, onViewAccounts, onDeleteStrategies }) {
+  const [manage, setManage] = useState(false);
+  const [picked, setPicked] = useState([]);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [acct, setAcct] = useState("all");
   const [selectedStrategies, setSelectedStrategies] = useState([]);
   const [category, setCategory] = useState("all"); // all | micro | mini
   const [tab, setTab] = useState("strategies"); // strategies | markets | breakdown
@@ -4812,8 +5384,10 @@ function HomeView({ settings, trades, accounts, strategies, onSelect, onViewAcco
   }, [trades]);
   const rangedTrades = useMemo(() => {
     const cutoff = rangeCutoff(anchorDate, range);
-    return cutoff ? trades.filter((t) => t.date >= cutoff) : trades;
-  }, [trades, anchorDate, range]);
+    let list = cutoff ? trades.filter((t) => t.date >= cutoff) : trades;
+    if (acct !== "all") list = list.filter((t) => (t.accounts || []).includes(acct));
+    return list;
+  }, [trades, anchorDate, range, acct]);
 
   const hasMicro = Object.values(settings).some((m) => (m.category || "micro") === "micro");
   const hasMini = Object.values(settings).some((m) => m.category === "mini");
@@ -4850,6 +5424,23 @@ function HomeView({ settings, trades, accounts, strategies, onSelect, onViewAcco
   }, [categoryScopedTrades, categoryScopedTradesWithCopies, selectedStrategies]);
 
   const stats = useMemo(() => calcStats(statsScopedTrades), [statsScopedTrades]);
+  const metrics = useMemo(() => dashMetrics(statsScopedTrades), [statsScopedTrades]);
+  // The same-length stretch just before the selected range, scoped the same
+  // way, so each KPI can show how it moved. Not available for "All time".
+  const prevMetrics = useMemo(() => {
+    const cutoff = rangeCutoff(anchorDate, range);
+    if (!cutoff) return null;
+    const day = (s) => new Date(s + "T00:00:00Z");
+    const len = Math.round((day(anchorDate) - day(cutoff)) / 864e5) + 1;
+    const end = day(cutoff); end.setUTCDate(end.getUTCDate() - 1);
+    const start = new Date(end); start.setUTCDate(start.getUTCDate() - (len - 1));
+    const lo = start.toISOString().slice(0, 10), hi = end.toISOString().slice(0, 10);
+    let list = trades.filter((t) => t.date >= lo && t.date <= hi);
+    if (acct !== "all") list = list.filter((t) => (t.accounts || []).includes(acct));
+    if (category !== "all") list = list.filter((t) => (settings[t.market]?.category || "micro") === category);
+    list = selectedStrategies.length === 0 ? list.filter((t) => !t._isCopy) : list.filter((t) => selectedStrategies.includes(t.strategy));
+    return list.length ? dashMetrics(list) : null;
+  }, [trades, anchorDate, range, acct, category, settings, selectedStrategies]);
   const lastSession = useMemo(() => {
     let max = "";
     statsScopedTrades.forEach((t) => { if (t.date && t.date > max) max = t.date; });
@@ -4898,64 +5489,64 @@ function HomeView({ settings, trades, accounts, strategies, onSelect, onViewAcco
 
   return (
     <div>
-      <div className="fj-dash-grid">
-        <div className="fj-hero">
-          <div className="fj-hero-top">
-            <div>
-              <div className="fj-hero-label">Net P&amp;L{selectedStrategies.length > 0 ? ` · ${selectedStrategies.length} selected` : ""}</div>
-              <div className={`fj-hero-value ${stats.n === 0 ? "fj-neutral" : stats.totalPnl >= 0 ? "fj-profit" : "fj-loss"}`}>
-                {stats.n ? money(stats.totalPnl) : "$0.00"}
-              </div>
-              <div className="fj-hero-delta">
-                {lastSession && (
-                  <span className={`fj-delta-chip ${lastSession.pnl >= 0 ? "up" : "down"}`}>
-                    {lastSession.pnl >= 0 ? <TrendingUp size={14} /> : <TrendingDown size={14} />} {money(lastSession.pnl)}
-                  </span>
-                )}
-                <span className="fj-hero-meta">
-                  {lastSession ? `latest session, ${lastSession.date} · ` : ""}{stats.n} trade{stats.n === 1 ? "" : "s"}, {HOME_RANGES.find(([k]) => k === range)[1].toLowerCase()}
-                </span>
-              </div>
-            </div>
-            {(hasMicro && hasMini) && (
-              <div className="fj-seg-toggle">
-                <button className={`fj-seg-btn ${category === "all" ? "active" : ""}`} onClick={() => setCategory("all")}>All contracts</button>
-                <button className={`fj-seg-btn ${category === "micro" ? "active" : ""}`} onClick={() => setCategory("micro")}>Micro</button>
-                <button className={`fj-seg-btn ${category === "mini" ? "active" : ""}`} onClick={() => setCategory("mini")}>Mini</button>
-              </div>
-            )}
-          </div>
-
-          <div className="fj-hero-chart">
-            <PortfolioEquityChart data={multiCurve} strategies={strategies} visible={selectedStrategies} colorFor={colorFor} height={280} />
-          </div>
-
-          <div className="fj-hero-foot">
-            <div className="fj-pills" role="group" aria-label="Time range">
-              {HOME_RANGES.map(([key, label]) => (
-                <button key={key} className={`fj-pill ${range === key ? "active" : ""}`} onClick={() => setRange(key)} title={label} aria-pressed={range === key}>{key}</button>
-              ))}
-            </div>
-            {selectedStrategies.length > 0 && (
-              <button className="fj-chip" onClick={() => setSelectedStrategies([])}>Clear {selectedStrategies.length} compared</button>
-            )}
-          </div>
+      <div className="fj-dtool">
+        <div className="fj-range" role="group" aria-label="Time range">
+          {HOME_RANGES.map(([key, label]) => (
+            <button key={key} className={`fj-range-btn ${range === key ? "active" : ""}`} onClick={() => setRange(key)} title={label} aria-pressed={range === key}>{key === "ALL" ? "All" : key}</button>
+          ))}
         </div>
-
-        <aside className="fj-side">
-          <StatList stats={stats} />
+        <div className="fj-dtool-right">
+          {byStrategy.length > 0 && (
+            <StrategyPicker
+              rows={byStrategy} selected={selectedStrategies} colorFor={colorFor}
+              onToggle={toggleStrategy} onClear={() => setSelectedStrategies([])}
+              onOpen={(k) => onSelect("strategy", k)}
+            />
+          )}
+          {(hasMicro && hasMini) && (
+            <div className="fj-seg-toggle">
+              <button className={`fj-seg-btn ${category === "all" ? "active" : ""}`} onClick={() => setCategory("all")}>All contracts</button>
+              <button className={`fj-seg-btn ${category === "micro" ? "active" : ""}`} onClick={() => setCategory("micro")}>Micro</button>
+              <button className={`fj-seg-btn ${category === "mini" ? "active" : ""}`} onClick={() => setCategory("mini")}>Mini</button>
+            </div>
+          )}
+          {accounts.length > 0 && (
+            <select className="fj-select" style={{ width: "auto", minWidth: 150 }} value={acct} onChange={(e) => setAcct(e.target.value)} aria-label="Account filter">
+              <option value="all">All accounts</option>
+              {accounts.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          )}
           {acctRollup && (
-            <button className="fj-side-link" onClick={onViewAccounts}>
-              <span>
-                <span className="fj-sub">Accounts · {accounts.length}</span>
-                <b style={{ display: "block", fontSize: 17, marginTop: 2 }}>{money(acctRollup.currentTotal)}</b>
-              </span>
-              <span className={acctRollup.breachedCount > 0 ? "fj-loss" : "fj-neutral"} style={{ fontSize: 12.5, fontWeight: 600 }}>
-                {acctRollup.breachedCount > 0 ? `${acctRollup.breachedCount} below floor` : "All above floor"} ›
-              </span>
+            <button className="fj-chip" onClick={onViewAccounts} title="Open accounts">
+              Accounts {money(acctRollup.currentTotal)} · {acctRollup.breachedCount > 0 ? `${acctRollup.breachedCount} below floor` : "all above floor"} ›
             </button>
           )}
-        </aside>
+        </div>
+      </div>
+
+      <DashKpis m={metrics} prev={prevMetrics} />
+
+      <div className="fj-grid-2">
+        <div className="fj-card">
+          <div className="fj-card-head" style={{ marginBottom: 6 }}>
+            <div>
+              <p className="fj-card-h">Performance{selectedStrategies.length > 0 ? ` · ${selectedStrategies.length} selected` : ""}</p>
+              <div className="fj-card-sub">{stats.n} closed trade{stats.n === 1 ? "" : "s"}{stats.totalFees > 0 ? ` · ${money(stats.totalFees)} in fees` : ""}{lastSession ? ` · latest session ${lastSession.date} (${money(lastSession.pnl)})` : ""}</div>
+            </div>
+          </div>
+          <PortfolioEquityChart data={multiCurve} strategies={strategies} visible={selectedStrategies} colorFor={colorFor} height={270} />
+        </div>
+        <EdgeCard m={metrics} />
+      </div>
+
+      <div className="fj-grid-2 even">
+        <DailyPnlCard days={metrics.days} />
+        <DrawdownCard list={statsScopedTrades} />
+      </div>
+
+      <div className="fj-grid-2 even" style={{ marginBottom: 26 }}>
+        <MiniCalendar list={statsScopedTrades} anchorDate={anchorDate} />
+        <RecentTradesCard list={statsScopedTrades} onSelect={onSelect} />
       </div>
 
       <div className="fj-tabbar">
@@ -4964,7 +5555,20 @@ function HomeView({ settings, trades, accounts, strategies, onSelect, onViewAcco
             <button key={k} role="tab" aria-selected={tab === k} className={`fj-pill lg ${tab === k ? "active" : ""}`} onClick={() => setTab(k)}>{label}</button>
           ))}
         </div>
-        {tab === "strategies" && byStrategy.length > 0 && <span className="fj-sub">Tick a box to compare on the chart. Select a row to open it.</span>}
+        {tab === "strategies" && byStrategy.length > 0 && !manage && (
+          <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span className="fj-sub">Tick a box to compare on the chart. Select a row to open it.</span>
+            {onDeleteStrategies && <button className="fj-btn" onClick={() => { setManage(true); setPicked([]); }}><Trash2 size={14} /> Manage</button>}
+          </span>
+        )}
+        {tab === "strategies" && manage && (
+          <span style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span className="fj-sub">{picked.length} selected</span>
+            <button className="fj-btn" onClick={() => setPicked(picked.length === byStrategy.length ? [] : byStrategy.map((r) => r.key))}>{picked.length === byStrategy.length ? "Select none" : "Select all"}</button>
+            <button className="fj-btn danger" disabled={picked.length === 0} style={picked.length === 0 ? { opacity: 0.5, cursor: "not-allowed" } : undefined} onClick={() => setConfirmDelete(true)}><Trash2 size={14} /> Delete{picked.length ? ` ${picked.length}` : ""}…</button>
+            <button className="fj-btn" onClick={() => { setManage(false); setPicked([]); }}>Done</button>
+          </span>
+        )}
         {tab === "markets" && <span className="fj-sub">Select a market to open it.</span>}
       </div>
 
@@ -4973,7 +5577,28 @@ function HomeView({ settings, trades, accounts, strategies, onSelect, onViewAcco
           rows={byStrategy} showGrade colorFor={colorFor}
           selected={selectedStrategies} onToggle={toggleStrategy}
           onSelect={(k) => onSelect("strategy", k)}
+          manage={manage} picked={picked}
+          onPick={(k) => setPicked((p) => (p.includes(k) ? p.filter((x) => x !== k) : [...p, k]))}
           emptyText="No strategies logged yet."
+        />
+      )}
+      {confirmDelete && (
+        <DeleteStrategiesModal
+          items={picked.map((name) => {
+            const own = trades.filter((t) => t.strategy === name);
+            const real = own.filter((t) => !t._isCopy);
+            const ids = new Set(real.map((t) => t.id));
+            return {
+              name,
+              trades: own.length,
+              real: real.length,
+              copies: own.length - real.length,
+              pnl: own.reduce((s, t) => s + t.pnl, 0),
+              copiedElsewhere: trades.filter((t) => t._isCopy && t.strategy !== name && ids.has(t._copiedFrom)).length,
+            };
+          })}
+          onClose={() => setConfirmDelete(false)}
+          onConfirm={(mode) => { onDeleteStrategies(picked, mode); setConfirmDelete(false); setPicked([]); setManage(false); setSelectedStrategies((s) => s.filter((k) => !picked.includes(k))); }}
         />
       )}
       {tab === "markets" && (
