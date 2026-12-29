@@ -1151,12 +1151,16 @@ export default function TradingJournal() {
   useEffect(() => { if (ready) saveJSON(NOTES_KEY, notes); }, [notes, ready]);
   useEffect(() => { if (ready) saveJSON(THEME_KEY, theme); }, [theme, ready]);
   useEffect(() => { if (ready) saveJSON(DAYMARKS_KEY, dayMarks); }, [dayMarks, ready]);
-  const saveDayMark = (date, mark) => setDayMarks((prev) => {
+  // dayMarks is stored by START date: { tag, note, end? }. A mark with an end date spans every day through it.
+  const saveDayMark = (origKey, mark) => setDayMarks((prev) => {
     const next = { ...prev };
-    if (mark && (mark.tag || (mark.note || "").trim())) next[date] = { tag: mark.tag || "", note: (mark.note || "").trim() };
-    else delete next[date];
+    delete next[origKey];
+    if (mark && mark.start && (mark.tag || (mark.note || "").trim())) {
+      next[mark.start] = { tag: mark.tag || "", note: (mark.note || "").trim(), ...(mark.end && mark.end > mark.start ? { end: mark.end } : {}) };
+    }
     return next;
   });
+  const dayMarksByDay = useMemo(() => expandDayMarks(dayMarks), [dayMarks]);
 
   const strategies = useMemo(
     () => Array.from(new Set(trades.map((t) => t.strategy).filter(Boolean))).sort(),
@@ -1872,7 +1876,10 @@ export default function TradingJournal() {
         .fj-cal-headcell { font-size:12px; font-weight:500; color:var(--text-dim); text-align:center; padding-bottom:4px; }
         .fj-cal-cell { background:var(--panel-alt); border:1px solid var(--border); border-radius:10px; padding:7px 8px; min-height:68px; display:flex; flex-direction:column; justify-content:space-between; }
         .fj-cal-cell.pad { opacity:0.35; }
+        .fj-cal-cell { position:relative; }
+        .fj-cal-string { position:absolute; top:-1px; height:5px; pointer-events:none; }
         .fj-cal-cell.clickable { cursor:pointer; }
+        .fj-root[data-theme="dark"] input[type="date"] { color-scheme: dark; }
         .fj-cal-cell.clickable:hover { border-color:var(--border-strong); }
         .fj-cal-cell:focus-visible { outline:2px solid var(--amber); outline-offset:1px; }
         .fj-cal-tag { font-size:10.5px; line-height:1.25; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -2153,13 +2160,13 @@ export default function TradingJournal() {
             strategies={strategies}
             onSelect={(type, key) => setSelectedEntity({ type, key })}
             onViewAccounts={() => setView("accounts")}
-            dayMarks={dayMarks}
+            dayMarks={dayMarksByDay}
             onDeleteStrategies={deleteStrategies}
           />
         )
       )}
       {view === "calendar" && (
-        <CalendarView trades={trades} strategies={strategies} settings={settings} dayMarks={dayMarks} onSaveDayMark={saveDayMark} />
+        <CalendarView trades={trades} strategies={strategies} settings={settings} dayMarks={dayMarksByDay} rawDayMarks={dayMarks} onSaveDayMark={saveDayMark} />
       )}
       {view === "accounts" && (
         <AccountsView accounts={accounts} setAccounts={setAccounts} trades={trades} setTrades={setTrades} />
@@ -6500,6 +6507,32 @@ function TradeLog({ trades, notes, strategies, settings, accounts, editingNoteId
 
 // ---------- day marks (notes and colors on calendar days) ----------
 
+const addDaysISO = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+// Expand start-keyed marks into one entry per covered day; later starts win on overlap.
+function expandDayMarks(raw) {
+  const out = {};
+  Object.keys(raw || {}).sort().forEach((start) => {
+    const m = raw[start];
+    if (!m) return;
+    const end = m.end && m.end > start ? m.end : "";
+    let k = start, guard = 0;
+    while (k <= (end || start) && guard++ < 366) { out[k] = { ...m, start, end }; k = addDaysISO(k, 1); }
+  });
+  return out;
+}
+
+// Total trades and P&L across a date range (or one day); null when there were no trades.
+function rangeTotals(start, end, byDate) {
+  let pnl = 0, count = 0, k = start, guard = 0;
+  while (k && k <= (end || start) && guard++ < 366) {
+    const d = byDate[k];
+    if (d) { pnl += d.pnl; count += d.count; }
+    k = addDaysISO(k, 1);
+  }
+  return count > 0 ? { pnl, count } : null;
+}
+
 const DAY_TAGS = [
   { key: "missed", label: "Missed day", color: "#E8A33D" },
   { key: "issue", label: "Technical issue", color: "#E5534B" },
@@ -6509,21 +6542,38 @@ const DAY_TAGS = [
 ];
 const dayTag = (key) => DAY_TAGS.find((t) => t.key === key) || DAY_TAGS[DAY_TAGS.length - 1];
 
-function DayMarkModal({ date, info, mark, onSave, onClose }) {
+function DayMarkModal({ date, byDate, mark, onSave, onClose }) {
+  const [start, setStart] = useState(date);
+  const [end, setEnd] = useState(mark?.end || "");
   const [tag, setTag] = useState(mark?.tag || "");
   const [note, setNote] = useState(mark?.note || "");
-  const nice = new Date(`${date}T00:00:00Z`).toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+  const validEnd = start && end && end > start ? end : "";
+  const info = start ? rangeTotals(start, validEnd, byDate) : null;
+  const days = validEnd ? Math.round((new Date(validEnd) - new Date(start)) / 86400000) + 1 : 1;
+  const fmt = (iso, long) => new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", long ? { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: "UTC" } : { month: "short", day: "numeric", timeZone: "UTC" });
+  const title = !start ? "Pick a date" : validEnd ? `${fmt(start)} to ${fmt(validEnd)} (${days} days)` : fmt(start, true);
   return (
     <div className="fj-modal-backdrop" onClick={onClose}>
-      <div className="fj-modal" role="dialog" aria-modal="true" aria-label={`Notes for ${nice}`} onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
+      <div className="fj-modal" role="dialog" aria-modal="true" aria-label={`Notes for ${title}`} onClick={(e) => e.stopPropagation()} style={{ maxWidth: 480 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 12 }}>
           <div>
-            <p className="fj-panel-title" style={{ margin: 0 }}>{nice}</p>
+            <p className="fj-panel-title" style={{ margin: 0 }}>{title}</p>
             <div className="fj-sub">
-              {info && info.count > 0 ? <>{info.count} trade{info.count === 1 ? "" : "s"}, <b className={info.pnl >= 0 ? "fj-profit" : "fj-loss"}>{money(info.pnl)}</b></> : "No trades logged this day"}
+              {info ? <>{info.count} trade{info.count === 1 ? "" : "s"}, <b className={info.pnl >= 0 ? "fj-profit" : "fj-loss"}>{money(info.pnl)}</b></> : validEnd ? "No trades logged in this range" : "No trades logged this day"}
             </div>
           </div>
           <button className="fj-iconbtn" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 14 }}>
+          <div className="fj-form-field">
+            <label htmlFor="fj-daystart">From</label>
+            <input id="fj-daystart" type="date" className="fj-input" value={start} onChange={(e) => { const v = e.target.value; setStart(v); if (end && v && end <= v) setEnd(""); }} />
+          </div>
+          <div className="fj-form-field">
+            <label htmlFor="fj-dayend">Through (optional)</label>
+            <input id="fj-dayend" type="date" className="fj-input" value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} />
+            {end && <button type="button" className="fj-sub" style={{ background: "none", border: 0, padding: 0, textAlign: "left", cursor: "pointer", textDecoration: "underline" }} onClick={() => setEnd("")}>Make it a single day</button>}
+          </div>
         </div>
         <div className="fj-form-field" style={{ marginBottom: 14 }}>
           <label>Color</label>
@@ -6548,7 +6598,7 @@ function DayMarkModal({ date, info, mark, onSave, onClose }) {
           <button className="fj-btn" onClick={() => onSave(null)} disabled={!mark} style={!mark ? { opacity: 0.5, cursor: "not-allowed" } : undefined}><Trash2 size={14} /> Remove</button>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="fj-btn" onClick={onClose}>Cancel</button>
-            <button className="fj-btn primary" onClick={() => onSave({ tag, note })}>Save</button>
+            <button className="fj-btn primary" disabled={!start} onClick={() => onSave({ start, end: validEnd, tag, note })}>Save</button>
           </div>
         </div>
       </div>
@@ -6556,7 +6606,7 @@ function DayMarkModal({ date, info, mark, onSave, onClose }) {
   );
 }
 
-function CalendarView({ trades, strategies, settings, dayMarks = {}, onSaveDayMark }) {
+function CalendarView({ trades, strategies, settings, dayMarks = {}, rawDayMarks = {}, onSaveDayMark }) {
   const today = new Date();
   const [cursor, setCursor] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
   const [selectedStrategies, setSelectedStrategies] = useState([]);
@@ -6682,15 +6732,19 @@ function CalendarView({ trades, strategies, settings, dayMarks = {}, onSaveDayMa
               const weekCount = week.reduce((s, d) => s + d.count, 0);
               return (
                 <React.Fragment key={wi}>
-                  {week.map((d) => {
+                  {week.map((d, ci) => {
                     const hasData = d.count > 0;
+                    const mk = dayMarks[d.key];
+                    const isRange = !!(mk && mk.end);
+                    const segStart = !isRange || mk.start === d.key || ci === 0; // where the label sits
+                    const segEnd = !isRange || mk.end === d.key || ci === 6;
                     const lightText = "#F3F1EC";
                     const lightMuted = "rgba(243,241,236,0.75)";
                     return (
                       <div
                         key={d.key}
                         className={`fj-cal-cell ${d.inMonth ? "clickable" : "pad"}`}
-                        style={{ background: hasData ? heatColor(d.pnl, monthMaxAbs) : undefined, boxShadow: dayMarks[d.key] ? `inset 4px 0 0 ${dayTag(dayMarks[d.key].tag).color}` : undefined }}
+                        style={{ background: hasData ? heatColor(d.pnl, monthMaxAbs) : undefined, boxShadow: mk && !isRange ? `inset 4px 0 0 ${dayTag(mk.tag).color}` : undefined }}
                         title={[hasData ? `${d.key} · ${d.count} trade${d.count === 1 ? "" : "s"} · ${money(d.pnl)}` : d.key, dayMarks[d.key] ? `${dayTag(dayMarks[d.key].tag).label}${dayMarks[d.key].note ? `: ${dayMarks[d.key].note}` : ""}` : (d.inMonth && onSaveDayMark ? "Click to add a note or color" : "")].filter(Boolean).join("\n")}
                         role={d.inMonth && onSaveDayMark ? "button" : undefined}
                         tabIndex={d.inMonth && onSaveDayMark ? 0 : undefined}
@@ -6699,9 +6753,10 @@ function CalendarView({ trades, strategies, settings, dayMarks = {}, onSaveDayMa
                       >
                         <span className="fj-cal-daynum" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", ...(hasData ? { color: lightMuted } : {}) }}>
                           {d.dayNum}
-                          {dayMarks[d.key] && <span className="fj-dot" style={{ background: dayTag(dayMarks[d.key].tag).color, width: 9, height: 9 }} />}
+                          {mk && segStart && <span className="fj-dot" style={{ background: dayTag(mk.tag).color, width: 9, height: 9 }} />}
                         </span>
-                        {dayMarks[d.key] && (
+                        {isRange && <span className="fj-cal-string" style={{ background: dayTag(mk.tag).color, left: segStart ? -1 : -7, right: segEnd ? -1 : -7, borderRadius: `${segStart ? 4 : 0}px ${segEnd ? 4 : 0}px ${segEnd ? 4 : 0}px ${segStart ? 4 : 0}px` }} />}
+                        {mk && segStart && (
                           <span className="fj-cal-tag" style={{ color: hasData ? lightMuted : "var(--text-dim)" }}>{dayMarks[d.key].note || dayTag(dayMarks[d.key].tag).label}</span>
                         )}
                         {hasData && (
@@ -6760,20 +6815,22 @@ function CalendarView({ trades, strategies, settings, dayMarks = {}, onSaveDayMa
           <p className="fj-panel-title" style={{ marginBottom: 4 }}>Notes this month</p>
           {(() => {
             const prefix = `${year}-${String(month + 1).padStart(2, "0")}`;
-            const keys = Object.keys(dayMarks).filter((k) => k.startsWith(prefix)).sort();
+            const mStart = `${prefix}-01`, mEnd = `${prefix}-31`;
+            const keys = Object.keys(rawDayMarks).filter((k) => k <= mEnd && (rawDayMarks[k].end || k) >= mStart).sort();
             if (keys.length === 0) return <div className="fj-sub">Click any day on the calendar to color it and say what happened, such as why you didn't trade or what broke.</div>;
             return (
               <div style={{ display: "grid", gap: 2 }}>
                 {keys.map((k) => {
-                  const t = dayTag(dayMarks[k].tag);
-                  const day = byDate[k];
+                  const rm = rawDayMarks[k];
+                  const t = dayTag(rm.tag);
+                  const day = rangeTotals(k, rm.end, byDate);
                   return (
                     <button key={k} className="fj-menu-item" style={{ width: "100%", alignItems: "flex-start", gap: 12, textAlign: "left" }} onClick={() => setEditingDay(k)}>
                       <span className="fj-dot" style={{ background: t.color, marginTop: 5, flexShrink: 0 }} />
-                      <span style={{ minWidth: 92, color: "var(--text-bright)", fontWeight: 600 }}>{shortDate(k)}</span>
+                      <span style={{ minWidth: 124, color: "var(--text-bright)", fontWeight: 600 }}>{rm.end ? `${shortDate(k)} to ${shortDate(rm.end)}` : shortDate(k)}</span>
                       <span style={{ flex: 1 }}>
                         <span style={{ color: "var(--text-dim)", fontSize: 12.5 }}>{t.label}</span>
-                        {dayMarks[k].note && <span style={{ display: "block" }}>{dayMarks[k].note}</span>}
+                        {rm.note && <span style={{ display: "block" }}>{rm.note}</span>}
                       </span>
                       <span className={day ? (day.pnl >= 0 ? "fj-profit" : "fj-loss") : "fj-sub"} style={{ fontFamily: "var(--mono)", fontSize: 12.5 }}>{day ? money(day.pnl) : "no trades"}</span>
                     </button>
@@ -6786,11 +6843,17 @@ function CalendarView({ trades, strategies, settings, dayMarks = {}, onSaveDayMa
       )}
 
       {editingDay && onSaveDayMark && (
-        <DayMarkModal
-          key={editingDay} date={editingDay} info={byDate[editingDay]} mark={dayMarks[editingDay]}
-          onSave={(m) => { onSaveDayMark(editingDay, m); setEditingDay(null); }}
-          onClose={() => setEditingDay(null)}
-        />
+        (() => {
+          const em = dayMarks[editingDay];
+          const origKey = em ? em.start : editingDay;
+          return (
+            <DayMarkModal
+              key={editingDay} date={origKey} byDate={byDate} mark={em}
+              onSave={(m) => { onSaveDayMark(origKey, m); setEditingDay(null); }}
+              onClose={() => setEditingDay(null)}
+            />
+          );
+        })()
       )}
     </div>
   );
