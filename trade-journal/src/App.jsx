@@ -1877,7 +1877,7 @@ export default function TradingJournal() {
         .fj-cal-cell { background:var(--panel-alt); border:1px solid var(--border); border-radius:10px; padding:7px 8px; min-height:68px; display:flex; flex-direction:column; justify-content:space-between; }
         .fj-cal-cell.pad { opacity:0.35; }
         .fj-cal-cell { position:relative; }
-        .fj-cal-string { position:absolute; top:-1px; height:5px; pointer-events:none; }
+        .fj-cal-string { position:absolute; top:-1px; bottom:-1px; border:0 solid; border-top-width:4px; pointer-events:none; }
         .fj-cal-cell.clickable { cursor:pointer; }
         .fj-root[data-theme="dark"] input[type="date"] { color-scheme: dark; }
         .fj-cal-cell.clickable:hover { border-color:var(--border-strong); }
@@ -6755,7 +6755,7 @@ function CalendarView({ trades, strategies, settings, dayMarks = {}, rawDayMarks
                           {d.dayNum}
                           {mk && segStart && <span className="fj-dot" style={{ background: dayTag(mk.tag).color, width: 9, height: 9 }} />}
                         </span>
-                        {isRange && <span className="fj-cal-string" style={{ background: dayTag(mk.tag).color, left: segStart ? -1 : -7, right: segEnd ? -1 : -7, borderRadius: `${segStart ? 4 : 0}px ${segEnd ? 4 : 0}px ${segEnd ? 4 : 0}px ${segStart ? 4 : 0}px` }} />}
+                        {isRange && <span className="fj-cal-string" style={{ borderColor: dayTag(mk.tag).color, left: segStart ? -1 : -7, right: segEnd ? -1 : -7, borderLeftWidth: segStart ? 4 : 0, borderRightWidth: segEnd ? 4 : 0, borderRadius: `${segStart ? 10 : 0}px ${segEnd ? 10 : 0}px ${segEnd ? 10 : 0}px ${segStart ? 10 : 0}px` }} />}
                         {mk && segStart && (
                           <span className="fj-cal-tag" style={{ color: hasData ? lightMuted : "var(--text-dim)" }}>{dayMarks[d.key].note || dayTag(dayMarks[d.key].tag).label}</span>
                         )}
